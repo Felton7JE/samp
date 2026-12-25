@@ -26,28 +26,71 @@ jobs:
           port = '5740'
           app_name = 'Moz RP'
 
+          # Patch Config.java to point to Moz RP API and /sdcard/MozRP/
+          cfg_path = os.path.join(root, 'app', 'src', 'main', 'java', 'com', 'glory', 'Config.java')
+          if os.path.isfile(cfg_path):
+              with open(cfg_path, 'r', encoding='utf-8') as f:
+                  c = f.read()
+              c = c.replace('/storage/emulated/0/GloryMobile/', '/storage/emulated/0/MozRP/')
+              c = c.replace('https://glory-rp.ir/', 'https://site-mozrp.vercel.app/')
+              c = c.replace('https://discord.gg/9t8wgbAzM8', 'https://site-mozrp.vercel.app/#comunidade')
+              with open(cfg_path, 'w', encoding='utf-8') as f:
+                  f.write(c)
+              print('Patched Config.java for Moz RP!')
+
+          # Translate Persian UI strings across XML & Java to Portuguese (Moz RP)
+          pt_map = {
+              'GloryRP': 'Moz RP',
+              'GloryMobile': 'MozRP',
+              'لیست بازیکنان': 'Lista de Jogadores',
+              'شناسه': 'ID',
+              'پینگ': 'Ping',
+              'نام کاربری': 'Nome do Jogador',
+              'سطح': 'Nivel',
+              'جستجوی بازیکن...': 'Procurar jogador...',
+              'نام کاربری خود را وارد کنید': 'Digite o seu nome (ex: Nome_Apelido)',
+              'طول نام کاربری باید حداقل ۴ نویسه باشد': 'O nome deve ter pelo menos 4 caracteres',
+              'نام_نام‌خانوادگی': 'Nome_Apelido',
+              'فایل‌های بازی یافت نشد': 'Data do jogo nao encontrada',
+              'باشه': 'OK',
+              'منو': 'Menu',
+              'ورود به بازی': 'JOGAR',
+              'وضعیت دیتای بازی': 'Estado da Data do Jogo',
+              'دیتا شناسایی شد': 'Data pronta!',
+              'دیتا ناقص است': 'Data incompleta',
+              'دیتا شناسایی نشد': 'Data nao encontrada',
+              'آیا قصد دارید دیتا را برایتان دانلود کنیم؟': 'Deseja baixar a Data do jogo agora?',
+              'بخش منو و تنظیمات به‌زودی در دسترس قرار می‌گیرد': 'Configuracoes em breve',
+              'برای ورود ابتدا باید دیتای کامل بازی را نصب کنید': 'Instale a Data em /sdcard/MozRP/ para jogar',
+              'دانلودر خودکار دیتا به‌زودی در دسترس قرار می‌گیرد': 'Download automatico em breve',
+              'در حال دانلود دیتای بازی': 'A baixar a Data do Moz RP',
+              'لطفاً برنامه را نبندید': 'Por favor, nao feche o aplicativo',
+              'اطلاعات دیتای بازی در دسترس نیست': 'Coloque a Data Lite em /sdcard/MozRP/',
+              'تلاش مجدد': 'Tentar novamente',
+              'بررسی فایل': 'Verificar',
+              'استخراج': 'Extrair',
+              'دانلود': 'Download',
+              'پایان': 'Pronto',
+          }
           for dirpath, _, filenames in os.walk(root):
               for fn in filenames:
                   fp = os.path.join(dirpath, fn)
-                  if fn == 'strings.xml':
-                      with open(fp, 'r', encoding='utf-8', errors='replace') as f:
-                          s = f.read()
-                      s2 = re.sub(r'<string name="app_name">[^<]*</string>', f'<string name="app_name">{app_name}</string>', s)
-                      if s2 != s:
-                          with open(fp, 'w', encoding='utf-8') as f:
-                              f.write(s2)
-                          print('Updated app_name in:', fp)
-                  elif fn.endswith(('.java', '.kt', '.cpp', '.h', '.json', '.ini')):
+                  if fn.endswith(('.xml', '.java', '.kt')):
                       try:
                           with open(fp, 'r', encoding='utf-8', errors='replace') as f:
                               s = f.read()
-                          if '127.0.0.1' in s:
-                              s2 = s.replace('127.0.0.1', ip)
+                          s2 = s
+                          if fn == 'strings.xml':
+                              s2 = re.sub(r'<string name="app_name">[^<]*</string>', f'<string name="app_name">{app_name}</string>', s2)
+                          for fa, pt in pt_map.items():
+                              if fa in s2:
+                                  s2 = s2.replace(fa, pt)
+                          if s2 != s:
                               with open(fp, 'w', encoding='utf-8') as f:
                                   f.write(s2)
-                              print('Updated default IP in:', fp)
                       except Exception:
                           pass
+          print('Translated Persian UI strings to Portuguese (Moz RP)!')
 
           # Fix Windows->Linux case-sensitive #include paths in C/C++ sources
           cpp_root = os.path.join(root, 'app', 'src', 'main', 'cpp')
