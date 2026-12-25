@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 // CONFIGURAÇÃO DO LAUNCHER MOZ RP — EDITE AQUI
 // =========================================================
 const String kServerName = 'Moçambique Roleplay [Moz RP]';
-const String kServerIp = '192.168.10.10:7777'; // Troque pelo IP público depois
+const String kServerIp = '188.165.192.24:5740'; // IP público do servidor Moz RP
 const String kWebsiteUrl = 'https://site-mozrp.vercel.app';
 const String kDiscordUrl = 'https://site-mozrp.vercel.app/#comunidade';
 const String kWhatsappUrl = 'https://site-mozrp.vercel.app/#comunidade';
