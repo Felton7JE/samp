@@ -11,9 +11,9 @@ jobs:
   build-client:
     runs-on: ubuntu-latest
     steps:
-      - name: Clone kuzia15/SAMP-Mobile Base
+      - name: Clone kuzia15/SAMP-Mobile (GTA-2.11 branch)
         run: |
-          git clone --depth 1 https://github.com/kuzia15/SAMP-Mobile.git client
+          git clone --depth 1 -b GTA-2.11 https://github.com/kuzia15/SAMP-Mobile.git client
           ls -la client
 
       - name: Configure Moz RP Branding and Fix Linux Includes
