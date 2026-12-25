@@ -59,6 +59,11 @@ jobs:
       - name: Build Android APK with Gradle + NDK
         working-directory: client
         run: |
+          rm -f local.properties
+          if [ -f gradle.properties ]; then
+            sed -i '/proxy/Id' gradle.properties
+            cat gradle.properties
+          fi
           chmod +x gradlew || true
           if [ -f gradlew ]; then
             ./gradlew assembleDebug --no-daemon --stacktrace
