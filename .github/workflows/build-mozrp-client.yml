@@ -1,0 +1,74 @@
+name: Build Moz RP All-in-One Android Client APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/build-mozrp-client.yml'
+
+jobs:
+  build-client:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone SA-MP Android All-in-One Base
+        run: |
+          git clone --depth 1 https://github.com/vinterely/samp-android-launcher-32-64bit.git client
+          ls -la client
+
+      - name: Configure Moz RP Branding and Live Server IP
+        run: |
+          python3 - << 'EOF'
+          import os, re
+
+          root = 'client'
+          ip = '188.165.192.24'
+          port = '5740'
+          app_name = 'Moz RP'
+
+          for dirpath, _, filenames in os.walk(root):
+              for fn in filenames:
+                  fp = os.path.join(dirpath, fn)
+                  if fn == 'strings.xml':
+                      with open(fp, 'r', encoding='utf-8', errors='replace') as f:
+                          s = f.read()
+                      s2 = re.sub(r'<string name="app_name">[^<]*</string>', f'<string name="app_name">{app_name}</string>', s)
+                      if s2 != s:
+                          with open(fp, 'w', encoding='utf-8') as f:
+                              f.write(s2)
+                          print('Updated app_name in:', fp)
+                  elif fn.endswith(('.java', '.kt', '.cpp', '.h', '.json', '.ini')):
+                      try:
+                          with open(fp, 'r', encoding='utf-8', errors='replace') as f:
+                              s = f.read()
+                          if '127.0.0.1' in s:
+                              s2 = s.replace('127.0.0.1', ip)
+                              with open(fp, 'w', encoding='utf-8') as f:
+                                  f.write(s2)
+                              print('Updated default IP in:', fp)
+                      except Exception:
+                          pass
+          EOF
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Build Android APK with Gradle + NDK
+        working-directory: client
+        run: |
+          chmod +x gradlew || true
+          if [ -f gradlew ]; then
+            ./gradlew assembleDebug --no-daemon --stacktrace
+          else
+            gradle assembleDebug --no-daemon --stacktrace
+          fi
+
+      - name: Upload All-in-One APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mozrp-allinone-client-apk
+          path: client/**/build/outputs/apk/**/*.apk
+          if-no-files-found: error
