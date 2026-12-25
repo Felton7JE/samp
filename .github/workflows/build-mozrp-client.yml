@@ -82,6 +82,7 @@ jobs:
       - name: Build Android APK with Gradle + NDK
         working-directory: client
         run: |
+          find app/src/main/jniLibs -type f \( -name 'libbass.so' -o -name 'libbass_ssl.so' \) -delete 2>/dev/null || true
           rm -f local.properties
           if [ -f gradle.properties ]; then
             sed -i '/proxy/Id' gradle.properties
