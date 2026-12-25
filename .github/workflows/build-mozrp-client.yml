@@ -13,7 +13,8 @@ jobs:
     steps:
       - name: Clone kuzia15/SAMP-Mobile Base
         run: |
-          git clone --depth 1 https://github.com/kuzia15/SAMP-Mobile.git client
+          git clone --depth 1 --branch GTA-2.10 --single-branch \
+            https://github.com/kuzia15/SAMP-Mobile.git client
           ls -la client
 
       - name: Configure Moz RP Branding and Fix Linux Includes
