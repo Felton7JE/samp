@@ -58,7 +58,7 @@ jobs:
                       rel = os.path.relpath(os.path.join(dp, fn), cpp_root).replace('\\', '/')
                       all_files[rel.lower()] = rel
               inc_re = re.compile(r'(#include\s+")([^"]+)(")')
-              fixed = 0
+              fixed = [0]
               for dp, _, fns in os.walk(cpp_root):
                   for fn in fns:
                       if not fn.endswith(('.h', '.hpp', '.c', '.cpp', '.cc')):
@@ -67,7 +67,6 @@ jobs:
                       with open(fp, 'r', encoding='utf-8', errors='replace') as f:
                           txt = f.read()
                       def fix_inc(m):
-                          nonlocal fixed
                           inc = m.group(2).replace('\\', '/')
                           cand = os.path.normpath(os.path.join(dp, inc))
                           if os.path.exists(cand):
@@ -76,14 +75,14 @@ jobs:
                           if rel_cand in all_files:
                               real_abs = os.path.join(cpp_root, all_files[rel_cand])
                               new_inc = os.path.relpath(real_abs, dp).replace('\\', '/')
-                              fixed += 1
+                              fixed[0] += 1
                               return f'{m.group(1)}{new_inc}{m.group(3)}'
                           return m.group(0)
                       txt2 = inc_re.sub(fix_inc, txt)
                       if txt2 != txt:
                           with open(fp, 'w', encoding='utf-8') as f:
                               f.write(txt2)
-              print('Fixed case-sensitive C++ includes:', fixed)
+              print('Fixed case-sensitive C++ includes:', fixed[0])
           EOF
 
       - name: Set up JDK 17
