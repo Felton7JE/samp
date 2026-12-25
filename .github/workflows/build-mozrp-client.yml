@@ -67,7 +67,7 @@ jobs:
                       with open(fp, 'r', encoding='utf-8', errors='replace') as f:
                           txt = f.read()
                       def fix_inc(m):
-                          nonlocal fixed
+                          global fixed
                           inc = m.group(2).replace('\\', '/')
                           cand = os.path.normpath(os.path.join(dp, inc))
                           if os.path.exists(cand):
