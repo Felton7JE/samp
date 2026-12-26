@@ -83,7 +83,8 @@ jobs:
         working-directory: client
         run: |
           sed -i 's/InstallUrezHooks();/\/\/ InstallUrezHooks();/g' app/src/main/cpp/samp/game/hooks.cpp
-          sed -i 's/TextureDatabaseRuntime::Load("samp", false, TextureDatabaseFormat::DF_Default);/\/\/ TextureDatabaseRuntime::Load("samp", false, TextureDatabaseFormat::DF_Default);/g' app/src/main/cpp/samp/game/hooks.cpp app/src/main/cpp/samp/game/game.cpp
+          sed -i 's/"141\.95\.234\.17"/"188.165.192.24"/g' app/src/main/cpp/samp/settings.cpp
+          sed -i 's/, 1417)/, 5740)/g' app/src/main/cpp/samp/settings.cpp
           find app/src/main/jniLibs -type f \( -name 'libbass.so' -o -name 'libbass_ssl.so' \) -delete 2>/dev/null || true
           rm -f local.properties
           if [ -f gradle.properties ]; then
