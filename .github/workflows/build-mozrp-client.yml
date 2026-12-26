@@ -82,6 +82,8 @@ jobs:
       - name: Build Android APK with Gradle + NDK
         working-directory: client
         run: |
+          cp -r ../mozrp_client_overlay/java/* app/src/main/java/
+          cp -r ../mozrp_client_overlay/res/* app/src/main/res/
           sed -i 's/InstallUrezHooks();/\/\/ InstallUrezHooks();/g' app/src/main/cpp/samp/game/hooks.cpp
           sed -i 's/"141\.95\.234\.17"/"188.165.192.24"/g' app/src/main/cpp/samp/settings.cpp
           sed -i 's/, 1417)/, 5740)/g' app/src/main/cpp/samp/settings.cpp
