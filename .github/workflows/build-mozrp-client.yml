@@ -11,9 +11,9 @@ jobs:
   build-client:
     runs-on: ubuntu-latest
     steps:
-      - name: Clone kuzia15/SAMP-Mobile (GTA-2.10 32-bit branch)
+      - name: Clone kuzia15/SAMP-Mobile (GTA-2.11 64-bit branch)
         run: |
-          git clone --depth 1 -b GTA-2.10 https://github.com/kuzia15/SAMP-Mobile.git client
+          git clone --depth 1 -b GTA-2.11 https://github.com/kuzia15/SAMP-Mobile.git client
           ls -la client
 
       - name: Configure Moz RP Branding and Fix Linux Includes
@@ -82,7 +82,7 @@ jobs:
       - name: Build Android APK with Gradle + NDK
         working-directory: client
         run: |
-          find . -name '*.gradle' -o -name '*.gradle.kts' | xargs -r sed -i 's|https://mint\.splunk\.com/gradle/|https://jitpack.io|g'
+          sed -i 's/InstallUrezHooks();/\/\/ InstallUrezHooks();/g' app/src/main/cpp/samp/game/hooks.cpp
           find app/src/main/jniLibs -type f \( -name 'libbass.so' -o -name 'libbass_ssl.so' \) -delete 2>/dev/null || true
           rm -f local.properties
           if [ -f gradle.properties ]; then
