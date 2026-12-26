@@ -85,6 +85,26 @@ jobs:
           cp -r ../mozrp_client_overlay/java/* app/src/main/java/
           cp -r ../mozrp_client_overlay/res/* app/src/main/res/
           sed -i 's/InstallUrezHooks();/\/\/ InstallUrezHooks();/g' app/src/main/cpp/samp/game/hooks.cpp
+          sed -i 's/TextureDatabaseRuntime::Load("samp", false, TextureDatabaseFormat::DF_Default);/TextureDatabaseRuntime::Load("samp", false, TextureDatabaseFormat::DF_UNC);/g' app/src/main/cpp/samp/game/hooks.cpp app/src/main/cpp/samp/game/game.cpp
+          python3 - << 'PY'
+          import os
+          repls = {
+              "Идёт загрузка игры...": "Carregando o jogo...",
+              "Загрузка кэша...": "Carregando cache...",
+              "Подключение к серверу...": "Conectando ao servidor...",
+              "Нет доступа к хранилищу": "Sem acesso ao armazenamento",
+          }
+          for dp, _, fns in os.walk("app/src/main"):
+              for fn in fns:
+                  if fn.endswith((".xml", ".java", ".kt", ".cpp")):
+                      fp = os.path.join(dp, fn)
+                      s = open(fp, "r", encoding="utf-8", errors="replace").read()
+                      s2 = s
+                      for k, v in repls.items():
+                          s2 = s2.replace(k, v)
+                      if s2 != s:
+                          open(fp, "w", encoding="utf-8").write(s2)
+          PY
           sed -i 's/"141\.95\.234\.17"/"188.165.192.24"/g' app/src/main/cpp/samp/settings.cpp
           sed -i 's/, 1417)/, 5740)/g' app/src/main/cpp/samp/settings.cpp
           find app/src/main/jniLibs -type f \( -name 'libbass.so' -o -name 'libbass_ssl.so' \) -delete 2>/dev/null || true
