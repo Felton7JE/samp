@@ -82,7 +82,7 @@ jobs:
       - name: Build Android APK with Gradle + NDK
         working-directory: client
         run: |
-          find . -name '*.gradle' -o -name '*.gradle.kts' | xargs -r sed -i '/mint\.splunk\.com/d'
+          find . -name '*.gradle' -o -name '*.gradle.kts' | xargs -r sed -i 's|https://mint\.splunk\.com/gradle/|https://jitpack.io|g'
           find app/src/main/jniLibs -type f \( -name 'libbass.so' -o -name 'libbass_ssl.so' \) -delete 2>/dev/null || true
           rm -f local.properties
           if [ -f gradle.properties ]; then
