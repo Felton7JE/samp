@@ -104,4 +104,22 @@ r = r.replace("0xFF8C13FF,", "0xFF0000FF,", 1)
 r = r.replace("memcpy(&dwUseHudColors[0], &dwHudColors[0], sizeof(uint32_t)*NUM_RADAR_COLORS);",
               "memcpy(&dwUseHudColors[0], &dwHudColors[0], sizeof(uint32_t)*NUM_RADAR_COLORS);\n\tdwUseHudColors[0] = 0xFF0000FF;\n\tdwUseHudColors[11] = 0xFF0000FF;\n\tdwUseHudColors[12] = 0xFF0000FF;", 1)
 open(p5, "w", encoding="utf-8").write(r)
-print("Patched scriptrpc.cpp, object.cpp, materialtextgenerator.cpp, game.cpp, radarcolors.cpp successfully")
+
+# 5. Render server TextDraws (food/hunger, speedometer, logos, etc.) in Render2dStuff_hook
+p6 = "app/src/main/cpp/samp/game/hooks.cpp"
+h = open(p6, encoding="utf-8", errors="ignore").read()
+td_old = """        CTextDrawPool* pTextDrawPool = pNetGame->GetTextDrawPool();
+        if (pTextDrawPool && pTextDrawPool->GetState() == false) {
+            pTextDrawPool->SnapshotProcess();
+        }"""
+td_new = """        CTextDrawPool* pTextDrawPool = pNetGame->GetTextDrawPool();
+        if (pTextDrawPool) {
+            if (pTextDrawPool->GetState() == false) {
+                pTextDrawPool->SnapshotProcess();
+            }
+            pTextDrawPool->Draw();
+        }"""
+assert td_old in h, "Target TextDraw block not found in hooks.cpp"
+h = h.replace(td_old, td_new, 1)
+open(p6, "w", encoding="utf-8").write(h)
+print("Patched scriptrpc.cpp, object.cpp, materialtextgenerator.cpp, game.cpp, radarcolors.cpp, hooks.cpp successfully")
