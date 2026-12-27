@@ -129,11 +129,30 @@ assert td_upstream in h, "Target TextDraw block not found in hooks.cpp"
 h = h.replace(td_upstream, td_new, 1)
 open(p6, "w", encoding="utf-8").write(h)
 
-# Fix uninitialized RwTexture* tex in LoadFromTxdSlot (textdraw.cpp) which caused SIGSEGV
+# Fix uninitialized RwTexture* tex in LoadFromTxdSlot (textdraw.cpp) which caused SIGSEGV,
+# and guard Draw()/DrawTextured()/DrawDefault() against invalid slot (-1) or dwStyle > 3 (e.g. model preview dwStyle == 5)
 p7 = "app/src/main/cpp/samp/game/textdraw.cpp"
 td_cpp = open(p7, encoding="utf-8", errors="ignore").read()
 assert "RwTexture* tex;" in td_cpp, "RwTexture* tex; not found in textdraw.cpp"
 td_cpp = td_cpp.replace("RwTexture* tex;", "RwTexture* tex = nullptr;", 1)
+assert "void CTextDraw::Draw()\n{" in td_cpp, "CTextDraw::Draw not found"
+td_cpp = td_cpp.replace(
+    "void CTextDraw::Draw()\n{",
+    "void CTextDraw::Draw()\n{\n    if (m_TextDrawData.dwStyle == 5) return;\n    if (m_TextDrawData.dwStyle == 4 && m_TextDrawData.iTextureSlot < 0) return;",
+    1,
+)
+assert "void CTextDraw::DrawDefault()\n{" in td_cpp, "CTextDraw::DrawDefault not found"
+td_cpp = td_cpp.replace(
+    "void CTextDraw::DrawDefault()\n{",
+    "void CTextDraw::DrawDefault()\n{\n    if (m_TextDrawData.dwStyle > 3) return;",
+    1,
+)
+assert "void CTextDraw::DrawTextured()\n{" in td_cpp, "CTextDraw::DrawTextured not found"
+td_cpp = td_cpp.replace(
+    "void CTextDraw::DrawTextured()\n{",
+    "void CTextDraw::DrawTextured()\n{\n    if (m_TextDrawData.iTextureSlot < 0) return;",
+    1,
+)
 open(p7, "w", encoding="utf-8").write(td_cpp)
 
 # Uncomment ScrShowTextDraw in scriptrpc.cpp
