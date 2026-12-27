@@ -123,14 +123,18 @@ td_upstream = """        CTextDrawPool* pTextDrawPool = pNetGame->GetTextDrawPoo
         }"""
 td_new = """        CTextDrawPool* pTextDrawPool = pNetGame->GetTextDrawPool();
         if (pTextDrawPool) {
-            if (pTextDrawPool->GetState() == false) {
-                pTextDrawPool->SnapshotProcess();
-            }
             pTextDrawPool->Draw();
         }"""
 assert td_upstream in h, "Target TextDraw block not found in hooks.cpp"
 h = h.replace(td_upstream, td_new, 1)
 open(p6, "w", encoding="utf-8").write(h)
+
+# Fix uninitialized RwTexture* tex in LoadFromTxdSlot (textdraw.cpp) which caused SIGSEGV
+p7 = "app/src/main/cpp/samp/game/textdraw.cpp"
+td_cpp = open(p7, encoding="utf-8", errors="ignore").read()
+assert "RwTexture* tex;" in td_cpp, "RwTexture* tex; not found in textdraw.cpp"
+td_cpp = td_cpp.replace("RwTexture* tex;", "RwTexture* tex = nullptr;", 1)
+open(p7, "w", encoding="utf-8").write(td_cpp)
 
 # Uncomment ScrShowTextDraw in scriptrpc.cpp
 s_td = open(p, encoding="utf-8", errors="ignore").read()
