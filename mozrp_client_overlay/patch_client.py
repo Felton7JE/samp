@@ -1,0 +1,82 @@
+import os
+
+# 1. Uncomment ScrCreateObject in net/scriptrpc.cpp
+p = "app/src/main/cpp/samp/net/scriptrpc.cpp"
+s = open(p, encoding="utf-8", errors="ignore").read()
+i = s.find("void ScrCreateObject(")
+if i != -1:
+    j = s.find("void ScrDestroyObject(", i)
+    block = s[i:j].replace("/*", "", 1)
+    k = block.rfind("*/")
+    if k != -1:
+        block = block[:k] + block[k + 2 :]
+    open(p, "w", encoding="utf-8").write(s[:i] + block + s[j:])
+
+# 2. Implement CObject::CObject and CObject::~CObject in game/object.cpp
+p2 = "app/src/main/cpp/samp/game/object.cpp"
+o = open(p2, encoding="utf-8", errors="ignore").read()
+if "#include <unistd.h>" not in o:
+    o = "#include <unistd.h>\n" + o
+old_ctor = """CObject::CObject(int iModel, CVector vecPos, CVector vecRot, float fDrawDistance, uint8_t bAttached)
+{
+
+}
+CObject::~CObject()
+{
+
+}"""
+new_ctor = """CObject::CObject(int iModel, CVector vecPos, CVector vecRot, float fDrawDistance, uint8_t bAttached)
+{
+\tm_pEntity = nullptr;
+\tm_dwGTAId = 0;
+\tm_iModel = iModel;
+\tm_byteMoving = 0;
+\tm_bNeedRotate = false;
+\tm_bAttachedToPed = false;
+\tm_bForceRender = false;
+\tm_AttachedVehicleID = 0xFFFF;
+\tm_AttachedObjectID = 0xFFFF;
+\tm_bSyncRotation = false;
+\tm_bHasMaterial = false;
+\tm_bHasMaterialText = false;
+\tm_MaterialTextIndex = 0;
+\tfor (int i = 0; i < 16; i++) {
+\t\tm_MaterialTexture[i] = 0;
+\t\tm_dwMaterialColor[i] = 0;
+\t\tm_MaterialTextTexture[i] = 0;
+\t\tm_iMaterialType[i] = 0;
+\t\tm_szMaterialText[i] = nullptr;
+\t}
+\tm_vecRotation = vecRot;
+\tif (!pGame->IsModelLoaded(iModel)) {
+\t\tpGame->RequestModel(iModel);
+\t\tpGame->LoadRequestedModels();
+\t\tint tries = 0;
+\t\twhile (!pGame->IsModelLoaded(iModel) && tries++ < 50) { usleep(1000); }
+\t\tif (!pGame->IsModelLoaded(iModel)) return;
+\t}
+\tScriptCommand(&create_object, iModel, vecPos.x, vecPos.y, vecPos.z, &m_dwGTAId);
+\tif (m_dwGTAId) {
+\t\tm_pEntity = reinterpret_cast<CPhysical*>(GamePool_Object_GetAt(m_dwGTAId));
+\t\tif (m_pEntity) {
+\t\t\tInstantRotate(vecRot.x, vecRot.y, vecRot.z);
+\t\t}
+\t}
+}
+CObject::~CObject()
+{
+\tfor (int i = 0; i < 16; i++) {
+\t\tif (m_MaterialTexture[i]) { RwTextureDestroy(reinterpret_cast<RwTexture*>(m_MaterialTexture[i])); m_MaterialTexture[i] = 0; }
+\t\tif (m_MaterialTextTexture[i]) { RwTextureDestroy(reinterpret_cast<RwTexture*>(m_MaterialTextTexture[i])); m_MaterialTextTexture[i] = 0; }
+\t\tif (m_szMaterialText[i]) { delete[] m_szMaterialText[i]; m_szMaterialText[i] = nullptr; }
+\t}
+\tif (m_dwGTAId && GamePool_Object_GetAt(m_dwGTAId)) {
+\t\tScriptCommand(&destroy_object, m_dwGTAId);
+\t}
+\tm_pEntity = nullptr;
+\tm_dwGTAId = 0;
+}"""
+assert old_ctor in o, "old_ctor not found in object.cpp"
+o = o.replace(old_ctor, new_ctor, 1)
+open(p2, "w", encoding="utf-8").write(o)
+print("Patched scriptrpc.cpp and object.cpp successfully")
