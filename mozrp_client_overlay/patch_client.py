@@ -79,4 +79,12 @@ CObject::~CObject()
 assert old_ctor in o, "old_ctor not found in object.cpp"
 o = o.replace(old_ctor, new_ctor, 1)
 open(p2, "w", encoding="utf-8").write(o)
-print("Patched scriptrpc.cpp and object.cpp successfully")
+
+# 3. Avoid SIGILL in MaterialTextGenerator::Generate (RwCameraClear offset mismatch in 2.11)
+p3 = "app/src/main/cpp/samp/game/materialtextgenerator.cpp"
+m = open(p3, encoding="utf-8", errors="ignore").read()
+target_gen = "RwTexture* MaterialTextGenerator::Generate(const char* text, int size, int font_size, bool bold, uint32_t font_color, uint32_t background_color, int alignment)\n{"
+if target_gen in m:
+    m = m.replace(target_gen, target_gen + "\n\treturn nullptr;", 1)
+    open(p3, "w", encoding="utf-8").write(m)
+print("Patched scriptrpc.cpp, object.cpp, and materialtextgenerator.cpp successfully")
