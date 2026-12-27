@@ -89,7 +89,6 @@ jobs:
           cp -r ../mozrp_client_overlay/java/* app/src/main/java/
           cp -r ../mozrp_client_overlay/res/* app/src/main/res/
           sed -i 's/InstallUrezHooks();/\/\/ InstallUrezHooks();/g' app/src/main/cpp/samp/game/hooks.cpp
-          sed -i 's/TextureDatabaseRuntime::Load("samp", false, TextureDatabaseFormat::DF_Default);/TextureDatabaseRuntime::Load("samp", false, TextureDatabaseFormat::DF_UNC);/g' app/src/main/cpp/samp/game/hooks.cpp app/src/main/cpp/samp/game/game.cpp
           python3 - << 'PY'
           import os
           repls = {
