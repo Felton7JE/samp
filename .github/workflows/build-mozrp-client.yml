@@ -6,11 +6,15 @@ on:
     branches: [ main ]
     paths:
       - '.github/workflows/build-mozrp-client.yml'
+      - 'mozrp_client_overlay/**'
 
 jobs:
   build-client:
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout Moz RP overlay
+        uses: actions/checkout@v4
+
       - name: Clone kuzia15/SAMP-Mobile (GTA-2.11 64-bit branch)
         run: |
           git clone --depth 1 -b GTA-2.11 https://github.com/kuzia15/SAMP-Mobile.git client
