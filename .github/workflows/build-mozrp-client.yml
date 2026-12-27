@@ -89,6 +89,19 @@ jobs:
           cp -r ../mozrp_client_overlay/java/* app/src/main/java/
           cp -r ../mozrp_client_overlay/res/* app/src/main/res/
           sed -i 's/InstallUrezHooks();/\/\/ InstallUrezHooks();/g' app/src/main/cpp/samp/game/hooks.cpp
+          sed -i 's/0xAA0000FF/0xFF0000FF/g' app/src/main/cpp/samp/game/radarcolors.cpp
+          python3 -c '
+          p = "app/src/main/cpp/samp/net/scriptrpc.cpp"
+          s = open(p, encoding="utf-8", errors="ignore").read()
+          i = s.find("void ScrCreateObject(")
+          if i != -1:
+              j = s.find("void ScrDestroyObject(", i)
+              block = s[i:j].replace("/*", "", 1)
+              k = block.rfind("*/")
+              if k != -1:
+                  block = block[:k] + block[k+2:]
+              open(p, "w", encoding="utf-8").write(s[:i] + block + s[j:])
+          '
           python3 - << 'PY'
           import os
           repls = {
