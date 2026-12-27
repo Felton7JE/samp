@@ -144,7 +144,7 @@ assert old_show_td in s_td and old_show_td_end in s_td, "ScrShowTextDraw comment
 s_td = s_td.replace(old_show_td, "void ScrShowTextDraw(RPCParameters* rpcParams)\n{", 1)
 s_td = s_td.replace(
     old_show_td_end,
-    "\tif (wTextDrawID < MAX_TEXT_DRAWS) pTextDrawPool->New(wTextDrawID, &textDrawTransmit, szText);\n}",
+    "\tif (wTextLength < 1024 && wTextDrawID < MAX_TEXT_DRAWS) pTextDrawPool->New(wTextDrawID, &textDrawTransmit, szText);\n}",
     1,
 )
 open(p1, "w", encoding="utf-8").write(s_td)
