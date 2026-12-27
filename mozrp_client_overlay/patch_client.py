@@ -179,4 +179,46 @@ s_td = s_td.replace(
     1,
 )
 open(p, "w", encoding="utf-8").write(s_td)
-print("Patched scriptrpc.cpp, object.cpp, materialtextgenerator.cpp, game.cpp, radarcolors.cpp, hooks.cpp successfully")
+
+# Fix TogglePlayerControllable getting stuck frozen after repeated false calls (events, races, driving test):
+# 1) Deduplicate repeated TogglePlayerControllable(0) calls for local player
+# 2) Explicitly clear CPad::DisablePlayerControls via CPad::Clear(CPad::GetPad(0), true, false) on unfreeze
+p9 = "app/src/main/cpp/samp/game/playerped.cpp"
+ped_cpp = open(p9, encoding="utf-8", errors="ignore").read()
+tpc_old = """    if(!bControllable)
+    {
+        Log("TogglePlayerControllable5");
+        ScriptCommand(&toggle_player_controllable, m_bytePlayerNumber, 0);
+        ScriptCommand(&lock_actor, m_dwGTAId, 1);
+    }
+    else if(bControllable)
+    {
+        Log("TogglePlayerControllable6");
+        ScriptCommand(&toggle_player_controllable, m_bytePlayerNumber, 1);
+        ScriptCommand(&lock_actor, m_dwGTAId, 0);
+    }"""
+tpc_new = """    if (m_bytePlayerNumber == 0) {
+        static bool s_bLastControllable = true;
+        if (bControllable == s_bLastControllable) return;
+        s_bLastControllable = bControllable;
+    }
+    if(!bControllable)
+    {
+        Log("TogglePlayerControllable5");
+        ScriptCommand(&toggle_player_controllable, m_bytePlayerNumber, 0);
+        ScriptCommand(&lock_actor, m_dwGTAId, 1);
+    }
+    else if(bControllable)
+    {
+        Log("TogglePlayerControllable6");
+        ScriptCommand(&toggle_player_controllable, m_bytePlayerNumber, 1);
+        ScriptCommand(&lock_actor, m_dwGTAId, 0);
+        if (m_bytePlayerNumber == 0) {
+            uintptr_t pPad = ((uintptr_t(*)(int))(g_libGTASA + 0x49B8FC))(0);
+            if (pPad) ((void(*)(uintptr_t, bool, bool))(g_libGTASA + 0x49AC18))(pPad, true, false);
+        }
+    }"""
+assert tpc_old in ped_cpp, "TogglePlayerControllable block not found in playerped.cpp"
+ped_cpp = ped_cpp.replace(tpc_old, tpc_new, 1)
+open(p9, "w", encoding="utf-8").write(ped_cpp)
+print("Patched scriptrpc.cpp, object.cpp, materialtextgenerator.cpp, game.cpp, radarcolors.cpp, hooks.cpp, textdraw.cpp, font.cpp, playerped.cpp successfully")
