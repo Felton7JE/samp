@@ -155,6 +155,14 @@ td_cpp = td_cpp.replace(
 )
 open(p7, "w", encoding="utf-8").write(td_cpp)
 
+# Fix wrong CFont::SetWrapX offset in font.cpp (0x6CF0B0 jumped into CPlane::PreRender -> FxSystem_c::AddParticle crash!)
+# Real _ZN5CFont8SetWrapxEf in GTA 2.11 libGame.so is 0x5D8108
+p8 = "app/src/main/cpp/samp/game/font.cpp"
+f_cpp = open(p8, encoding="utf-8", errors="ignore").read()
+assert "0x6CF0B0" in f_cpp, "0x6CF0B0 not found in font.cpp"
+f_cpp = f_cpp.replace("0x6CF0B0", "0x5D8108", 1)
+open(p8, "w", encoding="utf-8").write(f_cpp)
+
 # Uncomment ScrShowTextDraw in scriptrpc.cpp
 s_td = open(p, encoding="utf-8", errors="ignore").read()
 old_show_td = """void ScrShowTextDraw(RPCParameters* rpcParams)
