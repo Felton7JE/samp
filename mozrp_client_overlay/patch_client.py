@@ -133,7 +133,7 @@ h = h.replace(td_upstream, td_new, 1)
 open(p6, "w", encoding="utf-8").write(h)
 
 # Uncomment ScrShowTextDraw in scriptrpc.cpp
-s_td = open(p1, encoding="utf-8", errors="ignore").read()
+s_td = open(p, encoding="utf-8", errors="ignore").read()
 old_show_td = """void ScrShowTextDraw(RPCParameters* rpcParams)
 {
     /*"""
@@ -147,5 +147,5 @@ s_td = s_td.replace(
     "\tif (wTextLength < 1024 && wTextDrawID < MAX_TEXT_DRAWS) pTextDrawPool->New(wTextDrawID, &textDrawTransmit, szText);\n}",
     1,
 )
-open(p1, "w", encoding="utf-8").write(s_td)
+open(p, "w", encoding="utf-8").write(s_td)
 print("Patched scriptrpc.cpp, object.cpp, materialtextgenerator.cpp, game.cpp, radarcolors.cpp, hooks.cpp successfully")
