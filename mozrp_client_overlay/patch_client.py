@@ -87,4 +87,21 @@ target_gen = "RwTexture* MaterialTextGenerator::Generate(const char* text, int s
 if target_gen in m:
     m = m.replace(target_gen, target_gen + "\n\treturn nullptr;", 1)
     open(p3, "w", encoding="utf-8").write(m)
-print("Patched scriptrpc.cpp, object.cpp, and materialtextgenerator.cpp successfully")
+
+# 4. Fix /gps checkpoint marker color (1005 -> 0 RED) and ensure HUD radar colors 0/11/12 are bright red
+p4 = "app/src/main/cpp/samp/game/game.cpp"
+g = open(p4, encoding="utf-8", errors="ignore").read()
+g = g.replace(
+    "CGame::CreateRadarMarkerIcon(uint8_t byteType, float fPosX, float fPosY, float fPosZ, uint32_t dwColor, uint8_t byteStyle)\n{",
+    "CGame::CreateRadarMarkerIcon(uint8_t byteType, float fPosX, float fPosY, float fPosZ, uint32_t dwColor, uint8_t byteStyle)\n{\n\tif (dwColor == 1005) dwColor = 0;",
+    1,
+)
+open(p4, "w", encoding="utf-8").write(g)
+
+p5 = "app/src/main/cpp/samp/game/radarcolors.cpp"
+r = open(p5, encoding="utf-8", errors="ignore").read()
+r = r.replace("0xFF8C13FF,", "0xFF0000FF,", 1)
+r = r.replace("memcpy(&dwUseHudColors[0], &dwHudColors[0], sizeof(uint32_t)*NUM_RADAR_COLORS);",
+              "memcpy(&dwUseHudColors[0], &dwHudColors[0], sizeof(uint32_t)*NUM_RADAR_COLORS);\n\tdwUseHudColors[0] = 0xFF0000FF;\n\tdwUseHudColors[11] = 0xFF0000FF;\n\tdwUseHudColors[12] = 0xFF0000FF;", 1)
+open(p5, "w", encoding="utf-8").write(r)
+print("Patched scriptrpc.cpp, object.cpp, materialtextgenerator.cpp, game.cpp, radarcolors.cpp successfully")
