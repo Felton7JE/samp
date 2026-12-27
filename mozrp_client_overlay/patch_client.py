@@ -180,9 +180,8 @@ s_td = s_td.replace(
 )
 open(p, "w", encoding="utf-8").write(s_td)
 
-# Fix TogglePlayerControllable getting stuck frozen after repeated false calls (events, races, driving test):
-# 1) Deduplicate repeated TogglePlayerControllable(0) calls for local player
-# 2) Explicitly clear CPad::DisablePlayerControls via CPad::Clear(CPad::GetPad(0), true, false) on unfreeze
+# Fix TogglePlayerControllable getting stuck frozen (events, races, driving test):
+# Never skip TogglePlayerControllable(1), log exact value, and explicitly clear CPad::DisablePlayerControls (offset 0x110)
 p9 = "app/src/main/cpp/samp/game/playerped.cpp"
 ped_cpp = open(p9, encoding="utf-8", errors="ignore").read()
 tpc_old = """    if(!bControllable)
@@ -197,11 +196,7 @@ tpc_old = """    if(!bControllable)
         ScriptCommand(&toggle_player_controllable, m_bytePlayerNumber, 1);
         ScriptCommand(&lock_actor, m_dwGTAId, 0);
     }"""
-tpc_new = """    if (m_bytePlayerNumber == 0) {
-        static bool s_bLastControllable = true;
-        if (bControllable == s_bLastControllable) return;
-        s_bLastControllable = bControllable;
-    }
+tpc_new = """    Log("TogglePlayerControllable(%d)", bControllable ? 1 : 0);
     if(!bControllable)
     {
         Log("TogglePlayerControllable5");
@@ -215,7 +210,10 @@ tpc_new = """    if (m_bytePlayerNumber == 0) {
         ScriptCommand(&lock_actor, m_dwGTAId, 0);
         if (m_bytePlayerNumber == 0) {
             uintptr_t pPad = ((uintptr_t(*)(int))(g_libGTASA + 0x49B8FC))(0);
-            if (pPad) ((void(*)(uintptr_t, bool, bool))(g_libGTASA + 0x49AC18))(pPad, true, false);
+            if (pPad) {
+                ((void(*)(uintptr_t, bool, bool))(g_libGTASA + 0x49AC18))(pPad, true, false);
+                *(uint16_t*)(pPad + 0x110) = 0;
+            }
         }
     }"""
 assert tpc_old in ped_cpp, "TogglePlayerControllable block not found in playerped.cpp"
