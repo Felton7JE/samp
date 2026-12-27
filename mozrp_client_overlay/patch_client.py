@@ -106,9 +106,18 @@ r = r.replace("memcpy(&dwUseHudColors[0], &dwHudColors[0], sizeof(uint32_t)*NUM_
 open(p5, "w", encoding="utf-8").write(r)
 
 # 5. Render server TextDraws (food/hunger, speedometer, logos, etc.) in Render2dStuff_hook
+#    AND uncomment ScrShowTextDraw in scriptrpc.cpp (which was commented out upstream)
 p6 = "app/src/main/cpp/samp/game/hooks.cpp"
 h = open(p6, encoding="utf-8", errors="ignore").read()
 td_old = """        CTextDrawPool* pTextDrawPool = pNetGame->GetTextDrawPool();
+        if (pTextDrawPool) {
+            if (pTextDrawPool->GetState() == false) {
+                pTextDrawPool->SnapshotProcess();
+            }
+            pTextDrawPool->Draw();
+        }"""
+# hooks.cpp in upstream has the original unpatched block:
+td_upstream = """        CTextDrawPool* pTextDrawPool = pNetGame->GetTextDrawPool();
         if (pTextDrawPool && pTextDrawPool->GetState() == false) {
             pTextDrawPool->SnapshotProcess();
         }"""
@@ -119,7 +128,24 @@ td_new = """        CTextDrawPool* pTextDrawPool = pNetGame->GetTextDrawPool();
             }
             pTextDrawPool->Draw();
         }"""
-assert td_old in h, "Target TextDraw block not found in hooks.cpp"
-h = h.replace(td_old, td_new, 1)
+assert td_upstream in h, "Target TextDraw block not found in hooks.cpp"
+h = h.replace(td_upstream, td_new, 1)
 open(p6, "w", encoding="utf-8").write(h)
+
+# Uncomment ScrShowTextDraw in scriptrpc.cpp
+s_td = open(p1, encoding="utf-8", errors="ignore").read()
+old_show_td = """void ScrShowTextDraw(RPCParameters* rpcParams)
+{
+    /*"""
+old_show_td_end = """\tpTextDrawPool->New(wTextDrawID, &textDrawTransmit, szText);
+     */
+}"""
+assert old_show_td in s_td and old_show_td_end in s_td, "ScrShowTextDraw comment block not found in scriptrpc.cpp"
+s_td = s_td.replace(old_show_td, "void ScrShowTextDraw(RPCParameters* rpcParams)\n{", 1)
+s_td = s_td.replace(
+    old_show_td_end,
+    "\tif (wTextDrawID < MAX_TEXT_DRAWS) pTextDrawPool->New(wTextDrawID, &textDrawTransmit, szText);\n}",
+    1,
+)
+open(p1, "w", encoding="utf-8").write(s_td)
 print("Patched scriptrpc.cpp, object.cpp, materialtextgenerator.cpp, game.cpp, radarcolors.cpp, hooks.cpp successfully")
