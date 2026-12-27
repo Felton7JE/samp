@@ -219,4 +219,59 @@ tpc_new = """    Log("TogglePlayerControllable(%d)", bControllable ? 1 : 0);
 assert tpc_old in ped_cpp, "TogglePlayerControllable block not found in playerped.cpp"
 ped_cpp = ped_cpp.replace(tpc_old, tpc_new, 1)
 open(p9, "w", encoding="utf-8").write(ped_cpp)
+
+# Fix 64-bit ScriptCommand 'v' ref write overflow (arm64-v8a):
+# GTA SA script vars (CRunningScript::m_Refs[42]) are 32-bit (int32), but Refs[] was uintptr* (8 bytes on arm64).
+# RetrieveRefs() executed 8-byte `str x11, [x12]` into 4-byte uint32_t variables such as
+# CGame::m_dwRaceCheckpointHandle (offset 292), overwriting CGame::m_bInputEnable (offset 296) with 0x00!
+# That disabled ALL GTA touch controls + Pause on every race/event/driving-test checkpoint while ImGui chat still worked.
+p10 = "app/src/main/cpp/samp/game/scripting.h"
+scr_h = open(p10, encoding="utf-8", errors="ignore").read()
+assert "static inline uintptr           *Refs[GAME_SCRIPT_MAX_REFS];" in scr_h, "Refs[] decl not found in scripting.h"
+scr_h = scr_h.replace(
+    "static inline uintptr           *Refs[GAME_SCRIPT_MAX_REFS];",
+    "static inline void              *Refs[GAME_SCRIPT_MAX_REFS];",
+    1,
+)
+assert "void AddRefParam(uintptr *ref)" in scr_h, "AddRefParam not found in scripting.h"
+scr_h = scr_h.replace(
+    "void AddRefParam(uintptr *ref) {\n        IP.Write(PARAMETER_REF);\n\n        Refs[ref_pos] = ref;\n        m_Refs[ref_pos] = *ref;",
+    "void AddRefParam(void *ref) {\n        IP.Write(PARAMETER_REF);\n\n        Refs[ref_pos] = ref;\n        int32_t tmp = 0;\n        if (ref) memcpy(&tmp, ref, sizeof(int32_t));\n        m_Refs[ref_pos] = tmp;",
+    1,
+)
+assert "*Refs[i] = m_Refs[i];" in scr_h, "RetrieveRefs store not found in scripting.h"
+scr_h = scr_h.replace(
+    "*Refs[i] = m_Refs[i];",
+    "if (Refs[i]) memcpy(Refs[i], &m_Refs[i], sizeof(int32_t));",
+    1,
+)
+open(p10, "w", encoding="utf-8").write(scr_h)
+
+p11 = "app/src/main/cpp/samp/game/scripting.cpp"
+scr_cpp = open(p11, encoding="utf-8", errors="ignore").read()
+assert "uintptr *v = va_arg(ap, uintptr*);" in scr_cpp, "va_arg uintptr* not found in scripting.cpp"
+scr_cpp = scr_cpp.replace(
+    "uintptr *v = va_arg(ap, uintptr*);",
+    "void *v = va_arg(ap, void*);",
+    1,
+)
+open(p11, "w", encoding="utf-8").write(scr_cpp)
+
+# Ensure uintptr variables written via 32-bit 'v' ref have upper 32 bits zeroed beforehand
+p12 = "app/src/main/cpp/samp/game/actor.cpp"
+act_cpp = open(p12, encoding="utf-8", errors="ignore").read()
+assert "ScriptCommand(&create_actor, 5, iSkin, fX, fY, fZ, &m_dwGTAId);" in act_cpp, "create_actor not found in actor.cpp"
+act_cpp = act_cpp.replace(
+    "ScriptCommand(&create_actor, 5, iSkin, fX, fY, fZ, &m_dwGTAId);",
+    "m_dwGTAId = 0;\n    ScriptCommand(&create_actor, 5, iSkin, fX, fY, fZ, &m_dwGTAId);",
+    1,
+)
+open(p12, "w", encoding="utf-8").write(act_cpp)
+
+p13 = "app/src/main/cpp/samp/game/game.cpp"
+gm_cpp = open(p13, encoding="utf-8", errors="ignore").read()
+assert "uintptr hnd;" in gm_cpp, "uintptr hnd not found in game.cpp"
+gm_cpp = gm_cpp.replace("uintptr hnd;", "uintptr hnd = 0;", 1)
+open(p13, "w", encoding="utf-8").write(gm_cpp)
+print("Patched ScriptCommand 32-bit ref writes (fixes RaceCheckpoint -> m_bInputEnable overflow)")
 print("Patched scriptrpc.cpp, object.cpp, materialtextgenerator.cpp, game.cpp, radarcolors.cpp, hooks.cpp, textdraw.cpp, font.cpp, playerped.cpp successfully")
