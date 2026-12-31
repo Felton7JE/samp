@@ -27,7 +27,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
-            android:text="188.165.192.24:5740 • SA-MP 2.11"
+            android:text="188.165.192.24:5978 • SA-MP 2.11"
             android:textColor="#9AA4B2"
             android:textSize="13sp" />
 
@@ -87,7 +87,30 @@
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
+            android:layout_marginTop="14dp"
+            android:text="Servidor (IP:Porta)"
+            android:textColor="#CBD5E1"
+            android:textSize="13sp" />
+
+        <EditText
+            android:id="@+id/etServerAddress"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:layout_marginTop="6dp"
+            android:background="#171C26"
+            android:hint="Ex: 188.165.192.24:5978"
+            android:inputType="textUri"
+            android:maxLength="64"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:singleLine="true"
+            android:textColor="#FFFFFF"
+            android:textColorHint="#64748B" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
             android:text="Seu Nickname"
             android:textColor="#CBD5E1"
             android:textSize="13sp" />

@@ -11,16 +11,21 @@ import android.opengl.EGLContext;
 import android.opengl.EGLDisplay;
 import android.opengl.EGLSurface;
 import android.opengl.GLES20;
+import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.InputType;
+import android.util.TypedValue;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -55,14 +60,17 @@ public class MainActivity extends AppCompatActivity {
 
     private static final String PREFS = "mozrp_prefs";
     private static final String KEY_NICK = "nickname";
+    private static final String KEY_SERVER = "server_address";
     private static final String KEY_CACHE_VER = "cache_version";
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newCachedThreadPool();
 
+    private TextView tvAddress;
     private TextView tvServerStatus;
     private TextView tvGpuCacheStatus;
     private TextView tvDownloadStatus;
+    private EditText etServerAddress;
     private EditText etNickname;
     private ProgressBar progressBar;
     private Button btnPlay;
@@ -82,7 +90,10 @@ public class MainActivity extends AppCompatActivity {
             });
 
     private final ActivityResultLauncher<Intent> manageStorageLauncher =
-            registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), res -> updateGpuAndCacheStatus());
+            registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), res -> {
+                updateGpuAndCacheStatus();
+                if (hasStoragePermission()) ensureMicPermission();
+            });
 
     private final ActivityResultLauncher<String[]> pickZipLauncher =
             registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
@@ -97,6 +108,7 @@ public class MainActivity extends AppCompatActivity {
         setContentView(R.layout.main_activity);
         setFullScreenMode();
 
+        tvAddress = findViewById(R.id.tvAddress);
         tvServerStatus = findViewById(R.id.tvServerStatus);
         tvGpuCacheStatus = findViewById(R.id.tvGpuCacheStatus);
         tvDownloadStatus = findViewById(R.id.tvDownloadStatus);
@@ -105,10 +117,28 @@ public class MainActivity extends AppCompatActivity {
         btnPlay = findViewById(R.id.btnPlay);
         btnImportZip = findViewById(R.id.btnImportZip);
 
+        setupServerAddressField();
+
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-        etNickname.setText(prefs.getString(KEY_NICK, ""));
+        String defaultAddr = MozRpConfig.SERVER_IP + ":" + MozRpConfig.SERVER_PORT;
+        String savedAddr = prefs.getString(KEY_SERVER, defaultAddr);
+        if (savedAddr == null || savedAddr.trim().isEmpty()) savedAddr = defaultAddr;
+        String savedNick = prefs.getString(KEY_NICK, "");
+        if (savedInstanceState != null) {
+            savedAddr = savedInstanceState.getString("draft_server", savedAddr);
+            savedNick = savedInstanceState.getString("draft_nick", savedNick);
+        }
+        etNickname.setText(savedNick);
+        etServerAddress.setText(savedAddr);
+        updateHeaderAddress(savedAddr);
 
         findViewById(R.id.btnRefresh).setOnClickListener(v -> {
+            String[] parsed = parseServerAddress(false);
+            if (parsed != null) {
+                String norm = parsed[0] + ":" + parsed[1];
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_SERVER, norm).apply();
+                updateHeaderAddress(norm);
+            }
             queryServerStatus();
             updateGpuAndCacheStatus();
         });
@@ -120,9 +150,85 @@ public class MainActivity extends AppCompatActivity {
         });
         btnPlay.setOnClickListener(v -> onPlayClicked());
 
-        ensureStoragePermission();
+        if (ensureStoragePermission()) {
+            ensureMicPermission();
+        }
         detectGpuAsync();
         queryServerStatus();
+    }
+
+    private void setupServerAddressField() {
+        int resId = getResources().getIdentifier("etServerAddress", "id", getPackageName());
+        if (resId != 0) {
+            etServerAddress = findViewById(resId);
+        }
+        if (etServerAddress != null) return;
+
+        ViewGroup parent = (ViewGroup) etNickname.getParent();
+        if (!(parent instanceof LinearLayout)) return;
+        LinearLayout container = (LinearLayout) parent;
+        int nickIdx = container.indexOfChild(etNickname);
+        int insertAt = Math.max(0, nickIdx - 1);
+
+        TextView label = new TextView(this);
+        label.setText("Servidor (IP:Porta)");
+        label.setTextColor(Color.parseColor("#CBD5E1"));
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        LinearLayout.LayoutParams lpLabel = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lpLabel.topMargin = dp(14);
+        container.addView(label, insertAt, lpLabel);
+
+        EditText et = new EditText(this);
+        et.setBackgroundColor(Color.parseColor("#171C26"));
+        et.setHint("Ex: 188.165.192.24:5978");
+        et.setHintTextColor(Color.parseColor("#64748B"));
+        et.setTextColor(Color.WHITE);
+        et.setSingleLine(true);
+        et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        et.setPadding(dp(12), 0, dp(12), 0);
+        LinearLayout.LayoutParams lpEdit = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
+        lpEdit.topMargin = dp(6);
+        container.addView(et, insertAt + 1, lpEdit);
+        etServerAddress = et;
+    }
+
+    private int dp(int value) {
+        return Math.round(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics()));
+    }
+
+    private void updateHeaderAddress(String addr) {
+        if (tvAddress != null) {
+            tvAddress.setText(addr + " • SA-MP 2.11");
+        }
+    }
+
+    private String[] parseServerAddress(boolean showToast) {
+        String raw = etServerAddress != null ? etServerAddress.getText().toString().trim() : "";
+        if (raw.isEmpty()) {
+            return new String[]{MozRpConfig.SERVER_IP, String.valueOf(MozRpConfig.SERVER_PORT)};
+        }
+        String host = raw;
+        int port = MozRpConfig.SERVER_PORT;
+        int colon = raw.lastIndexOf(':');
+        if (colon != -1) {
+            host = raw.substring(0, colon).trim();
+            String portStr = raw.substring(colon + 1).trim();
+            try {
+                port = Integer.parseInt(portStr);
+            } catch (Exception e) {
+                port = -1;
+            }
+        }
+        if (host.isEmpty() || host.contains(" ") || port < 1 || port > 65535) {
+            if (showToast) {
+                Toast.makeText(this, "IP:Porta inválido (ex: 188.165.192.24:5978).", Toast.LENGTH_SHORT).show();
+            }
+            return null;
+        }
+        return new String[]{host, String.valueOf(port)};
     }
 
     private boolean hasStoragePermission() {
@@ -144,6 +250,16 @@ public class MainActivity extends AppCompatActivity {
             });
         }
         return false;
+    }
+
+    private void ensureMicPermission() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                    && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 101);
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     private void requestManageStoragePermission() {
@@ -196,9 +312,12 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void queryServerStatus() {
-        tvServerStatus.setText("Consultando servidor...");
+        String[] parsed = parseServerAddress(false);
+        final String host = parsed != null ? parsed[0] : MozRpConfig.SERVER_IP;
+        final int port = parsed != null ? Integer.parseInt(parsed[1]) : MozRpConfig.SERVER_PORT;
+        tvServerStatus.setText("Consultando " + host + ":" + port + "...");
         executor.execute(() -> {
-            String status = fetchSampQuery(MozRpConfig.SERVER_IP, MozRpConfig.SERVER_PORT);
+            String status = fetchSampQuery(host, port);
             mainHandler.post(() -> tvServerStatus.setText(status));
         });
     }
@@ -238,14 +357,24 @@ public class MainActivity extends AppCompatActivity {
         if (busy) return;
         if (!ensureStoragePermission()) return;
 
+        String[] parsed = parseServerAddress(true);
+        if (parsed == null) return;
+        String host = parsed[0];
+        int port = Integer.parseInt(parsed[1]);
+        String normAddr = host + ":" + port;
+
         String nick = etNickname.getText().toString().trim();
         if (nick.length() < 3 || nick.length() > 24 || nick.contains(" ")) {
             Toast.makeText(this, "Digite um Nickname válido (3-24 caracteres, sem espaços).", Toast.LENGTH_SHORT).show();
             return;
         }
 
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_NICK, nick).apply();
-        writeSettingsIni(nick);
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putString(KEY_NICK, nick)
+                .putString(KEY_SERVER, normAddr)
+                .apply();
+        updateHeaderAddress(normAddr);
+        writeSettingsIni(nick, host, port);
 
         int savedVer = getSharedPreferences(PREFS, MODE_PRIVATE).getInt(KEY_CACHE_VER, 0);
         String url = MozRpConfig.getCacheUrlForGpu(detectedGpu);
@@ -258,15 +387,15 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void writeSettingsIni(String nick) {
+    private void writeSettingsIni(String nick, String host, int port) {
         try {
             File sampDir = new File(MozRpConfig.GTA_DIR, "SAMP");
             if (!sampDir.exists()) sampDir.mkdirs();
             File ini = new File(sampDir, "settings.ini");
             String content = "[client]\n"
                     + "name = " + nick + "\n"
-                    + "host = " + MozRpConfig.SERVER_IP + "\n"
-                    + "port = " + MozRpConfig.SERVER_PORT + "\n\n"
+                    + "host = " + host + "\n"
+                    + "port = " + port + "\n\n"
                     + "[gui]\n"
                     + "Font = arial.ttf\n"
                     + "FontSize = 30.0\n"
@@ -436,17 +565,24 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (etServerAddress != null) {
+            outState.putString("draft_server", etServerAddress.getText().toString());
+        }
+        if (etNickname != null) {
+            outState.putString("draft_nick", etNickname.getText().toString());
+        }
+    }
+
     private void setFullScreenMode() {
         try {
-            getWindow().getDecorView().setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                            | View.SYSTEM_UI_FLAG_FULLSCREEN
-                            | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-            );
-            getWindow().setFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS, WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
+            getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                    | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+            getWindow().setStatusBarColor(Color.parseColor("#0E1117"));
+            getWindow().setNavigationBarColor(Color.parseColor("#0E1117"));
             if (getSupportActionBar() != null) getSupportActionBar().hide();
         } catch (Exception ignored) {
         }

@@ -111,7 +111,7 @@ jobs:
                           open(fp, "w", encoding="utf-8").write(s2)
           PY
           sed -i 's/"141\.95\.234\.17"/"188.165.192.24"/g' app/src/main/cpp/samp/settings.cpp
-          sed -i 's/, 1417)/, 5740)/g' app/src/main/cpp/samp/settings.cpp
+          sed -i 's/, 1417)/, 5978)/g' app/src/main/cpp/samp/settings.cpp
           find app/src/main/jniLibs -type f \( -name 'libbass.so' -o -name 'libbass_ssl.so' \) -delete 2>/dev/null || true
           rm -f local.properties
           if [ -f gradle.properties ]; then

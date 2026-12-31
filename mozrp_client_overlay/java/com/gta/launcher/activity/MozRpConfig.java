@@ -7,7 +7,7 @@ package com.gta.launcher.activity;
 public final class MozRpConfig {
     public static final String SERVER_NAME = "Moçambique Roleplay [Moz RP]";
     public static final String SERVER_IP = "188.165.192.24";
-    public static final int SERVER_PORT = 5740;
+    public static final int SERVER_PORT = 5978;
     public static final String WEBSITE_URL = "https://site-mozrp.vercel.app";
 
     public static final String GTA_DIR = "/storage/emulated/0/GTA";

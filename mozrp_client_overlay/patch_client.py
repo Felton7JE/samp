@@ -1,4 +1,5 @@
 import os
+import re
 
 # 1. Uncomment ScrCreateObject in net/scriptrpc.cpp
 p = "app/src/main/cpp/samp/net/scriptrpc.cpp"
@@ -273,5 +274,279 @@ gm_cpp = open(p13, encoding="utf-8", errors="ignore").read()
 assert "uintptr hnd;" in gm_cpp, "uintptr hnd not found in game.cpp"
 gm_cpp = gm_cpp.replace("uintptr hnd;", "uintptr hnd = 0;", 1)
 open(p13, "w", encoding="utf-8").write(gm_cpp)
+
+# Fix Portuguese accents (Windows-1252 instead of Russian Windows-1251) and translate Russian dialog input strings
+p14 = "app/src/main/cpp/samp/vendor/encoding/encoding.cpp"
+enc_cpp = open(p14, encoding="utf-8", errors="ignore").read()
+tbl_start = enc_cpp.find("static const int table[128] = {")
+tbl_end = enc_cpp.find("};", tbl_start)
+assert tbl_start != -1 and tbl_end != -1, "table[128] not found in encoding.cpp"
+cp1252_vals = []
+for b in range(0x80, 0x100):
+    try:
+        u8 = bytes([b]).decode("cp1252").encode("utf-8")
+        v = 0
+        for k, ub in enumerate(u8):
+            v |= ub << (8 * k)
+    except UnicodeDecodeError:
+        v = 0
+    cp1252_vals.append(f"0x{v:X}" if v else "0")
+rows = ["            " + ", ".join(cp1252_vals[i:i+8]) for i in range(0, 128, 8)]
+new_tbl = "static const int table[128] = {\n" + ",\n".join(rows) + "\n    }"
+enc_cpp = enc_cpp[:tbl_start] + new_tbl + enc_cpp[tbl_end:]
+open(p14, "w", encoding="utf-8").write(enc_cpp)
+
+p15 = "app/src/main/java/com/gta/game/ui/dialog/DialogManager.java"
+dm_java = open(p15, encoding="utf-8", errors="ignore").read()
+assert '"windows-1251"' in dm_java, '"windows-1251" not found in DialogManager.java'
+dm_java = dm_java.replace('"windows-1251"', '"windows-1252"')
+open(p15, "w", encoding="utf-8").write(dm_java)
+
+p16 = "app/src/main/res/layout/dialog.xml"
+dlg_xml = open(p16, encoding="utf-8", errors="ignore").read()
+for ru, pt in [
+    ("Нажмите для ввода", "Toque para digitar"),
+    ("Войти", "Entrar"),
+    ("Отмена", "Cancelar"),
+]:
+    dlg_xml = dlg_xml.replace(ru, pt)
+open(p16, "w", encoding="utf-8").write(dlg_xml)
+
+# Set GTA SA Mobile launcher icon (@mipmap/ic_launcher), allow portrait+landscape on MainActivity, and remove overriding anydpi-v26 XML & old webp icons
+p17 = "app/src/main/AndroidManifest.xml"
+if os.path.exists(p17):
+    mf = open(p17, encoding="utf-8", errors="ignore").read()
+    mf = mf.replace('android:icon="@drawable/ic_launcher_background"', 'android:icon="@mipmap/ic_launcher"')
+    if 'android:roundIcon=' not in mf and 'android:icon="@mipmap/ic_launcher"' in mf:
+        mf = mf.replace('android:icon="@mipmap/ic_launcher"', 'android:icon="@mipmap/ic_launcher"\n        android:roundIcon="@mipmap/ic_launcher_round"', 1)
+    def _orient_main(m):
+        tag = m.group(0)
+        if "MainActivity" in tag:
+            return re.sub(r'android:screenOrientation="[^"]*"', 'android:screenOrientation="sensor"', tag)
+        return tag
+    mf = re.sub(r'<activity\b[^>]*>', _orient_main, mf, flags=re.DOTALL)
+    open(p17, "w", encoding="utf-8").write(mf)
+for old_ic in [
+    "app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml",
+    "app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml",
+    "app/src/main/res/mipmap-mdpi/ic_launcher.webp",
+    "app/src/main/res/mipmap-mdpi/ic_launcher_round.webp",
+    "app/src/main/res/mipmap-hdpi/ic_launcher.webp",
+    "app/src/main/res/mipmap-hdpi/ic_launcher_round.webp",
+    "app/src/main/res/mipmap-xhdpi/ic_launcher.webp",
+    "app/src/main/res/mipmap-xhdpi/ic_launcher_round.webp",
+    "app/src/main/res/mipmap-xxhdpi/ic_launcher.webp",
+    "app/src/main/res/mipmap-xxhdpi/ic_launcher_round.webp",
+    "app/src/main/res/mipmap-xxxhdpi/ic_launcher.webp",
+    "app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.webp",
+]:
+    if os.path.exists(old_ic):
+        os.remove(old_ic)
+
+# Enable full SampVoice VoIP client (safe when server has no SampVoice; activates automatically on VoIP hosts!)
+# 1. Uncomment CVoiceRender callbacks in imguiwrapper.cpp (fixing Render:: -> CVoiceRender::)
+p18 = "app/src/main/cpp/samp/gui/imguiwrapper.cpp"
+iw = open(p18, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+iw_init_old = """    /*for (const auto& deviceInitCallback : Render::deviceInitCallbacks) {
+        if (deviceInitCallback != nullptr) {
+            deviceInitCallback();
+        }
+    }*/"""
+iw_init_new = """    for (const auto& deviceInitCallback : CVoiceRender::deviceInitCallbacks) {
+        if (deviceInitCallback != nullptr) {
+            deviceInitCallback();
+        }
+    }"""
+assert iw_init_old in iw, "deviceInitCallbacks comment block not found in imguiwrapper.cpp"
+iw = iw.replace(iw_init_old, iw_init_new, 1)
+
+iw_rend_old = """\t/*if (pNetGame) {
+
+\t\tif (pUI->dialog()->visible() || pUI->playertablist()->visible() || pNetGame->GetTextDrawPool()->GetState()) {
+\t\t\tSpeakerList::Hide();
+\t\t\tMicroIcon::Hide();
+\t\t}
+\t\telse if (MicroIcon::hasShowed) {
+\t\t\tSpeakerList::Show();
+\t\t\tMicroIcon::Show();
+\t\t}
+
+\t\tfor (const auto& renderCallback : Render::renderCallbacks) {
+\t\t\tif (renderCallback != nullptr) {
+\t\t\t\trenderCallback();
+\t\t\t}
+\t\t}
+\t}*/"""
+iw_rend_new = """\tif (pNetGame) {
+\t\tif ((pUI && (pUI->dialog()->visible() || pUI->playertablist()->visible())) || (pNetGame->GetTextDrawPool() && pNetGame->GetTextDrawPool()->GetState())) {
+\t\t\tSpeakerList::Hide();
+\t\t\tMicroIcon::Hide();
+\t\t}
+\t\telse if (MicroIcon::hasShowed) {
+\t\t\tSpeakerList::Show();
+\t\t\tMicroIcon::Show();
+\t\t}
+
+\t\tfor (const auto& renderCallback : CVoiceRender::renderCallbacks) {
+\t\t\tif (renderCallback != nullptr) {
+\t\t\t\trenderCallback();
+\t\t\t}
+\t\t}
+\t}"""
+assert iw_rend_old in iw, "renderCallbacks comment block not found in imguiwrapper.cpp"
+iw = iw.replace(iw_rend_old, iw_rend_new, 1)
+
+iw_free_old = """\t/*for (const auto& deviceFreeCallback : Render::deviceFreeCallbacks) {
+\t\tif (deviceFreeCallback != nullptr) {
+\t\t\tdeviceFreeCallback();
+\t\t}
+\t}*/"""
+iw_free_new = """\tfor (const auto& deviceFreeCallback : CVoiceRender::deviceFreeCallbacks) {
+\t\tif (deviceFreeCallback != nullptr) {
+\t\t\tdeviceFreeCallback();
+\t\t}
+\t}"""
+assert iw_free_old in iw, "deviceFreeCallbacks comment block not found in imguiwrapper.cpp"
+iw = iw.replace(iw_free_old, iw_free_new, 1)
+open(p18, "w", encoding="utf-8").write(iw)
+
+# 2. Mark Samp::loadStatus = true on Samp::Init() so Plugin::MainLoop() runs
+p19 = "app/src/main/cpp/samp/voice/include/util/Samp.cpp"
+sc = open(p19, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+assert "    Samp::loadStatus = false;\n\n    LogVoice(\"[dbg:samp:init] : module initialized\");" in sc, "Samp::Init loadStatus not found"
+sc = sc.replace(
+    "    Samp::loadStatus = false;\n\n    LogVoice(\"[dbg:samp:init] : module initialized\");",
+    "    Samp::loadStatus = true;\n\n    LogVoice(\"[dbg:samp:init] : module initialized\");",
+    1,
+)
+open(p19, "w", encoding="utf-8").write(sc)
+
+# 3. Network.h / Network.cpp: add Network::IsConnected(), set SO_RCVTIMEO (500ms) so keepalives fire during silence
+p20 = "app/src/main/cpp/samp/voice/Network.h"
+nh = open(p20, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+assert "    static void Free() noexcept;" in nh, "Network::Free decl not found"
+nh = nh.replace(
+    "    static void Free() noexcept;",
+    "    static void Free() noexcept;\n    static bool IsConnected() noexcept;",
+    1,
+)
+open(p20, "w", encoding="utf-8").write(nh)
+
+p21 = "app/src/main/cpp/samp/voice/Network.cpp"
+nc = open(p21, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+if "#include <cerrno>" not in nc:
+    nc = "#include <cerrno>\n#include <sys/time.h>\n" + nc
+assert "    Network::initStatus = true;\n\n    return true;\n}" in nc, "Network::Init tail not found"
+nc = nc.replace(
+    "    Network::initStatus = true;\n\n    return true;\n}",
+    "    struct timeval tv { 0, 500000 };\n    setsockopt(Network::socketHandle, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));\n\n    Network::initStatus = true;\n\n    return true;\n}\n\nbool Network::IsConnected() noexcept\n{\n    return Network::initStatus && Network::connectionStatus == ConnectionStatus::Connected;\n}",
+    1,
+)
+assert "        if(received == SOCKET_ERROR)\n            break;" in nc, "VoiceThread SOCKET_ERROR check not found"
+nc = nc.replace(
+    "        if(received == SOCKET_ERROR)\n            break;",
+    "        if(received == SOCKET_ERROR) {\n            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) continue;\n            break;\n        }",
+    1,
+)
+open(p21, "w", encoding="utf-8").write(nc)
+
+# 4. MicroIcon.cpp: load micro_passive / micro_active / micro_muted properly
+p22 = "app/src/main/cpp/samp/voice/MicroIcon.cpp"
+mi = open(p22, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+mi_old = """        MicroIcon::tPassiveIcon = (RwTexture*)CUtil::LoadTextureFromDB("samp", "micro_muted");
+        //if (Server != 40) MicroIcon::tActiveIcon = (RwTexture*)CUtil::LoadTextureFromDB("samp", "voice_on");
+        //if (Server == 40) MicroIcon::tActiveIcon = (RwTexture*)CUtil::LoadTextureFromDB("samp", "mic3");
+        MicroIcon::tMutedIcon = (RwTexture*)CUtil::LoadTextureFromDB("samp", "micro_muted");//micro_muted"""
+mi_new = """        MicroIcon::tPassiveIcon = (RwTexture*)CUtil::LoadTextureFromDB("samp", "micro_passive");
+        MicroIcon::tActiveIcon = (RwTexture*)CUtil::LoadTextureFromDB("samp", "micro_active");
+        MicroIcon::tMutedIcon = (RwTexture*)CUtil::LoadTextureFromDB("samp", "micro_muted");"""
+assert mi_old in mi, "MicroIcon icon block not found"
+mi = mi.replace(mi_old, mi_new, 1)
+open(p22, "w", encoding="utf-8").write(mi)
+
+# 5. SpeakerList.cpp: initialize curTextLine = 0 and null-guard tSpeakerIcon->raster
+p23 = "app/src/main/cpp/samp/voice/SpeakerList.cpp"
+sl = open(p23, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+assert "    int curTextLine;" in sl, "curTextLine not found in SpeakerList.cpp"
+sl = sl.replace("    int curTextLine;", "    int curTextLine = 0;", 1)
+sl = sl.replace(
+    "ImGui::GetBackgroundDrawList()->AddImage((ImTextureID)SpeakerList::tSpeakerIcon->raster, a, b);",
+    "if (SpeakerList::tSpeakerIcon && SpeakerList::tSpeakerIcon->raster) ImGui::GetBackgroundDrawList()->AddImage((ImTextureID)SpeakerList::tSpeakerIcon->raster, a, b);",
+)
+open(p23, "w", encoding="utf-8").write(sl)
+
+# 6. Plugin.cpp: null-guard player->m_pPed and only update 3D audio / SpeakerList when voice is connected
+p24 = "app/src/main/cpp/samp/voice/Plugin.cpp"
+pl = open(p24, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+pl_old = """    // Update listener position for 3D audio and apply changes
+    if (pGame && pGame->FindPlayerPed()) {
+        CPlayerPed* player = pGame->FindPlayerPed();
+        const BASS_3DVECTOR* pos = reinterpret_cast<const BASS_3DVECTOR*>(&player->m_pPed->GetPosition());
+        // Leave velocity/front/top as previously set/default for simplicity
+        BASS_Set3DPosition(pos, nullptr, nullptr, nullptr);
+    }
+    BASS_Apply3D();
+    SpeakerList::Render();"""
+pl_new = """    if (Network::IsConnected()) {
+        if (pGame && pGame->FindPlayerPed() && pGame->FindPlayerPed()->m_pPed) {
+            CPlayerPed* player = pGame->FindPlayerPed();
+            const BASS_3DVECTOR* pos = reinterpret_cast<const BASS_3DVECTOR*>(&player->m_pPed->GetPosition());
+            BASS_Set3DPosition(pos, nullptr, nullptr, nullptr);
+        }
+        BASS_Apply3D();
+        SpeakerList::Render();
+    }"""
+assert pl_old in pl, "Plugin::OnRender 3D audio block not found"
+pl = pl.replace(pl_old, pl_new, 1)
+open(p24, "w", encoding="utf-8").write(pl)
+
+# 7. voicebutton.h: only show/handle VoiceButton when SampVoice server is connected + null-guard textures
+p25 = "app/src/main/cpp/samp/gui/samp_widgets/voicebutton.h"
+vb = open(p25, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+assert '#include "util/CUtil.h"' in vb, "CUtil.h include not found in voicebutton.h"
+vb = vb.replace('#include "util/CUtil.h"', '#include "util/CUtil.h"\n#include "voice/Network.h"', 1)
+vb_draw_old = """\t\tif(!pSettings->Get().bVoiceChatEnable) return;
+
+\t\tif (countdown > 0 && recording() == 1) countdown--;
+\t\tif (countdown == 0 && recording() == 1) setRecording(0);
+\t\trenderer->drawImage(absolutePosition(), absolutePosition() + size(),
+\t\t\trecording() ? m_texture_micro_on->raster : m_texture_micro_off->raster);"""
+vb_draw_new = """\t\tif(!pSettings->Get().bVoiceChatEnable || !Network::IsConnected()) return;
+
+\t\tif (countdown > 0 && recording() == 1) countdown--;
+\t\tif (countdown == 0 && recording() == 1) setRecording(0);
+\t\tRwTexture* tex = recording() ? m_texture_micro_on : m_texture_micro_off;
+\t\tif(!tex || !tex->raster) return;
+\t\trenderer->drawImage(absolutePosition(), absolutePosition() + size(), tex->raster);"""
+assert vb_draw_old in vb, "VoiceButton::draw block not found"
+vb = vb.replace(vb_draw_old, vb_draw_new, 1)
+vb = vb.replace(
+    "\tvoid touchPushEvent() override\n\t{",
+    "\tvoid touchPushEvent() override\n\t{\n\t\tif(!pSettings->Get().bVoiceChatEnable || !Network::IsConnected()) return;",
+    1,
+)
+open(p25, "w", encoding="utf-8").write(vb)
+
+# 8. ControlPacket.h: fix 64-bit bug (uint8_t* data -> uint8_t data[]; otherwise sizeof(ControlPacket)==12 instead of 4 and every SV packet fails!)
+p25b = "app/src/main/cpp/samp/voice/ControlPacket.h"
+cp_h = open(p25b, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+assert "    uint8_t* data;" in cp_h, "uint8_t* data; not found in ControlPacket.h"
+cp_h = cp_h.replace("    uint8_t* data;", "    uint8_t data[];", 1)
+open(p25b, "w", encoding="utf-8").write(cp_h)
+
+# 9. settings.cpp: default VoiceChatEnable to true (safe because VoiceButton only shows when Network::IsConnected())
+p26 = "app/src/main/cpp/samp/settings.cpp"
+st_cpp = open(p26, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+assert 'reader.GetBoolean("gui", "VoiceChatEnable", false)' in st_cpp, "VoiceChatEnable default not found in settings.cpp"
+st_cpp = st_cpp.replace(
+    'reader.GetBoolean("gui", "VoiceChatEnable", false)',
+    'reader.GetBoolean("gui", "VoiceChatEnable", true)',
+    1,
+)
+open(p26, "w", encoding="utf-8").write(st_cpp)
+
+print("Patched full SampVoice VoIP client (imguiwrapper, Samp, Network, MicroIcon, SpeakerList, Plugin, voicebutton, settings)")
+
+print("Patched Portuguese CP1252 encoding (encoding.cpp, DialogManager.java), dialog.xml, and GTA SA app icon")
 print("Patched ScriptCommand 32-bit ref writes (fixes RaceCheckpoint -> m_bInputEnable overflow)")
 print("Patched scriptrpc.cpp, object.cpp, materialtextgenerator.cpp, game.cpp, radarcolors.cpp, hooks.cpp, textdraw.cpp, font.cpp, playerped.cpp successfully")
