@@ -292,7 +292,7 @@ for b in range(0x80, 0x100):
         v = 0
     cp1252_vals.append(f"0x{v:X}" if v else "0")
 rows = ["            " + ", ".join(cp1252_vals[i:i+8]) for i in range(0, 128, 8)]
-new_tbl = "static const int table[128] = {\n" + ",\n".join(rows) + "\n    }"
+new_tbl = "static const int table[128] = {\n" + ",\n".join(rows) + "\n    "
 enc_cpp = enc_cpp[:tbl_start] + new_tbl + enc_cpp[tbl_end:]
 open(p14, "w", encoding="utf-8").write(enc_cpp)
 
