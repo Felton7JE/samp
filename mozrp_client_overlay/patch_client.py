@@ -257,11 +257,56 @@ open(p7c, "w", encoding="utf-8").write(tdp_cpp)
 
 # Fix wrong CFont::SetWrapX offset in font.cpp (0x6CF0B0 jumped into CPlane::PreRender -> FxSystem_c::AddParticle crash!)
 # Real _ZN5CFont8SetWrapxEf in GTA 2.11 libGame.so is 0x5D8108
+# Also fix CRITICAL Scudo heap buffer overflow + new[]/delete mismatch in CFont::PrintString:
+# upstream allocated new uint16_t[0xFF] (510 bytes, Scudo class 0x0e / 576B payload) and called unbounded AsciiToGxtChar + delete,
+# so any TextDraw > 255 chars (such as every 308-405 char Tutorial slide -> 618-812 bytes!) smashed the next Scudo chunk header!
 p8 = "app/src/main/cpp/samp/game/font.cpp"
-f_cpp = open(p8, encoding="utf-8", errors="ignore").read()
+f_cpp = open(p8, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
 assert "0x6CF0B0" in f_cpp, "0x6CF0B0 not found in font.cpp"
 f_cpp = f_cpp.replace("0x6CF0B0", "0x5D8108", 1)
+ps_old = """void CFont::PrintString(float posX, float posY, const char* string)
+{
+\tuint16_t* gxt_string = new uint16_t[0xFF];
+\tCFont::AsciiToGxtChar(string, gxt_string);
+\t((void (*)(float, float, uint16_t*))(g_libGTASA + 0x5D6EC4))(posX, posY, gxt_string);
+\tdelete gxt_string;
+\t((void (*)())(g_libGTASA + 0x5D6090))();//53411C ; _DWORD CFont::RenderFontBuffer(CFont *__hidden this)
+}"""
+ps_new = """void CFont::PrintString(float posX, float posY, const char* string)
+{
+\tif (!string || !string[0]) return;
+\tuint16_t gxt_string[1024];
+\tsize_t i = 0;
+\tfor (; i < 1023 && string[i] != '\\0'; ++i)
+\t\tgxt_string[i] = static_cast<uint8_t>(string[i]);
+\tgxt_string[i] = 0;
+\t((void (*)(float, float, uint16_t*))(g_libGTASA + 0x5D6EC4))(posX, posY, gxt_string);
+\t((void (*)())(g_libGTASA + 0x5D6090))();
+}"""
+assert ps_old in f_cpp, "CFont::PrintString block not found in font.cpp"
+f_cpp = f_cpp.replace(ps_old, ps_new, 1)
 open(p8, "w", encoding="utf-8").write(f_cpp)
+
+# Fix malloc()/delete Scudo allocator mismatch and add bounds checks in net/gangzonepool.cpp
+p8b = "app/src/main/cpp/samp/net/gangzonepool.cpp"
+gz_cpp = open(p8b, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+assert "GANG_ZONE *pGangZone = (GANG_ZONE*)malloc(sizeof(GANG_ZONE));" in gz_cpp, "gangzone malloc not found"
+gz_cpp = gz_cpp.replace(
+    "GANG_ZONE *pGangZone = (GANG_ZONE*)malloc(sizeof(GANG_ZONE));",
+    "GANG_ZONE *pGangZone = new GANG_ZONE();",
+    1,
+)
+gz_cpp = gz_cpp.replace(
+    "void CGangZonePool::New(uint16_t wZoneID, float fMinX, float fMinY, float fMaxX, float fMaxY, uint32_t dwColor)\n{",
+    "void CGangZonePool::New(uint16_t wZoneID, float fMinX, float fMinY, float fMaxX, float fMaxY, uint32_t dwColor)\n{\n    if (wZoneID >= MAX_GANG_ZONES) return;",
+    1,
+)
+gz_cpp = gz_cpp.replace(
+    "void CGangZonePool::Delete(uint16_t wZoneID)\n{",
+    "void CGangZonePool::Delete(uint16_t wZoneID)\n{\n    if (wZoneID >= MAX_GANG_ZONES) return;",
+    1,
+)
+open(p8b, "w", encoding="utf-8").write(gz_cpp)
 
 # Uncomment ScrShowTextDraw in scriptrpc.cpp
 s_td = open(p, encoding="utf-8", errors="ignore").read()
@@ -519,6 +564,8 @@ iw_free_new = """\tfor (const auto& deviceFreeCallback : CVoiceRender::deviceFre
 \t}"""
 assert iw_free_old in iw, "deviceFreeCallbacks comment block not found in imguiwrapper.cpp"
 iw = iw.replace(iw_free_old, iw_free_new, 1)
+assert "\t\t\tdelete m_vertexBuffer;" in iw, "delete m_vertexBuffer not found in imguiwrapper.cpp"
+iw = iw.replace("\t\t\tdelete m_vertexBuffer;", "\t\t\tdelete[] m_vertexBuffer;", 1)
 open(p18, "w", encoding="utf-8").write(iw)
 
 # 2. Mark Samp::loadStatus = true on Samp::Init() so Plugin::MainLoop() runs
