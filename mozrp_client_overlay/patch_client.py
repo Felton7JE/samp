@@ -67,8 +67,8 @@ new_ctor = """CObject::CObject(int iModel, CVector vecPos, CVector vecRot, float
 CObject::~CObject()
 {
 \tfor (int i = 0; i < 16; i++) {
-\t\tif (m_MaterialTexture[i]) { RwTextureDestroy(reinterpret_cast<RwTexture*>(m_MaterialTexture[i])); m_MaterialTexture[i] = 0; }
-\t\tif (m_MaterialTextTexture[i]) { RwTextureDestroy(reinterpret_cast<RwTexture*>(m_MaterialTextTexture[i])); m_MaterialTextTexture[i] = 0; }
+\t\tm_MaterialTexture[i] = 0;
+\t\tm_MaterialTextTexture[i] = 0;
 \t\tif (m_szMaterialText[i]) { delete[] m_szMaterialText[i]; m_szMaterialText[i] = nullptr; }
 \t}
 \tif (m_dwGTAId && GamePool_Object_GetAt(m_dwGTAId)) {
@@ -79,6 +79,12 @@ CObject::~CObject()
 }"""
 assert old_ctor in o, "old_ctor not found in object.cpp"
 o = o.replace(old_ctor, new_ctor, 1)
+# Do NOT call RwTextureDestroy on shared texdb textures in CObject::SetMaterial (causes double-free / Scudo corruption!)
+o = o.replace(
+    "RwTextureDestroy(reinterpret_cast<RwTexture *>(m_MaterialTexture[iMaterialIndex]));",
+    "// shared texdb texture: never destroy",
+    1,
+)
 open(p2, "w", encoding="utf-8").write(o)
 
 # 3. Avoid SIGILL in MaterialTextGenerator::Generate (RwCameraClear offset mismatch in 2.11)
@@ -128,18 +134,65 @@ td_new = """        CTextDrawPool* pTextDrawPool = pNetGame->GetTextDrawPool();
         }"""
 assert td_upstream in h, "Target TextDraw block not found in hooks.cpp"
 h = h.replace(td_upstream, td_new, 1)
+# Fix 64-bit pointer truncation in _RwTextureDestroy_hook (int a1 truncated 64-bit RwTexture* on arm64!)
+rtd_old = """int (*_RwTextureDestroy)(int a1);
+int _RwTextureDestroy_hook(int a1)
+{
+    int result; // r0
+
+    if ( (unsigned int)(a1 + 1) >= 2 )
+        result = _RwTextureDestroy(a1);
+    else
+        result = 0;
+    return result;
+}"""
+rtd_new = """int (*_RwTextureDestroy)(uintptr_t a1);
+int _RwTextureDestroy_hook(uintptr_t a1)
+{
+    if (a1 && a1 != (uintptr_t)-1)
+        return _RwTextureDestroy(a1);
+    return 0;
+}"""
+h_norm = h.replace("\r\n", "\n")
+assert rtd_old in h_norm, "_RwTextureDestroy_hook not found in hooks.cpp"
+h = h_norm.replace(rtd_old, rtd_new, 1)
 open(p6, "w", encoding="utf-8").write(h)
 
-# Fix uninitialized RwTexture* tex in LoadFromTxdSlot (textdraw.cpp) which caused SIGSEGV,
-# and guard Draw()/DrawTextured()/DrawDefault() against invalid slot (-1) or dwStyle > 3 (e.g. model preview dwStyle == 5)
+# Fix uninitialized RwTexture* tex in LoadFromTxdSlot (textdraw.cpp),
+# fix DOUBLE-FREE + shared texdb RwTextureDestroy in ~CTextDraw() / SetText() / DestroyTextDrawTexture(),
+# and guard Draw()/DrawTextured()/DrawDefault() against invalid slot (-1) or dwStyle > 3 (model preview dwStyle == 5)
 p7 = "app/src/main/cpp/samp/game/textdraw.cpp"
-td_cpp = open(p7, encoding="utf-8", errors="ignore").read()
+td_cpp = open(p7, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
 assert "RwTexture* tex;" in td_cpp, "RwTexture* tex; not found in textdraw.cpp"
 td_cpp = td_cpp.replace("RwTexture* tex;", "RwTexture* tex = nullptr;", 1)
+td_dtor_old = """CTextDraw::~CTextDraw()
+{
+    if (m_TextDrawData.iTextureSlot != -1 && m_TextDrawData.iTextureSlot != 0x0 && TextDrawTexture[m_TextDrawData.iTextureSlot]) RwTextureDestroy((RwTexture*)TextDrawTexture[m_TextDrawData.iTextureSlot]);
+    DestroyTextDrawTexture(m_TextDrawData.iTextureSlot);
+}"""
+td_dtor_new = """CTextDraw::~CTextDraw()
+{
+    DestroyTextDrawTexture(m_TextDrawData.iTextureSlot);
+    m_TextDrawData.iTextureSlot = -1;
+}"""
+assert td_dtor_old in td_cpp, "CTextDraw::~CTextDraw not found"
+td_cpp = td_cpp.replace(td_dtor_old, td_dtor_new, 1)
+td_settext_old = """    if (m_TextDrawData.dwStyle == 4 && m_TextDrawData.iTextureSlot != -1)
+    {
+        DestroyTextDrawTexture(m_TextDrawData.iTextureSlot);
+        LoadTexture();
+    }"""
+td_settext_new = """    if (m_TextDrawData.dwStyle == 4 && m_TextDrawData.iTextureSlot >= 0 && m_TextDrawData.iTextureSlot < 200)
+    {
+        TextDrawTexture[m_TextDrawData.iTextureSlot] = 0;
+        LoadTexture();
+    }"""
+assert td_settext_old in td_cpp, "CTextDraw::SetText texture reload block not found"
+td_cpp = td_cpp.replace(td_settext_old, td_settext_new, 1)
 assert "void CTextDraw::Draw()\n{" in td_cpp, "CTextDraw::Draw not found"
 td_cpp = td_cpp.replace(
     "void CTextDraw::Draw()\n{",
-    "void CTextDraw::Draw()\n{\n    if (m_TextDrawData.dwStyle == 5) return;\n    if (m_TextDrawData.dwStyle == 4 && m_TextDrawData.iTextureSlot < 0) return;",
+    "void CTextDraw::Draw()\n{\n    if (m_TextDrawData.dwStyle == 5) return;\n    if (m_TextDrawData.dwStyle == 4 && (m_TextDrawData.iTextureSlot < 0 || m_TextDrawData.iTextureSlot >= 200)) return;",
     1,
 )
 assert "void CTextDraw::DrawDefault()\n{" in td_cpp, "CTextDraw::DrawDefault not found"
@@ -151,10 +204,56 @@ td_cpp = td_cpp.replace(
 assert "void CTextDraw::DrawTextured()\n{" in td_cpp, "CTextDraw::DrawTextured not found"
 td_cpp = td_cpp.replace(
     "void CTextDraw::DrawTextured()\n{",
-    "void CTextDraw::DrawTextured()\n{\n    if (m_TextDrawData.iTextureSlot < 0) return;",
+    "void CTextDraw::DrawTextured()\n{\n    if (m_TextDrawData.iTextureSlot < 0 || m_TextDrawData.iTextureSlot >= 200) return;",
     1,
 )
 open(p7, "w", encoding="utf-8").write(td_cpp)
+
+# Never call RwTextureDestroy on shared texdb textures in DestroyTextDrawTexture (prevents Scudo heap corruption!)
+p7b = "app/src/main/cpp/samp/game/util.cpp"
+u_cpp = open(p7b, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+dtt_old = """void DestroyTextDrawTexture(int index)
+{
+\tuintptr_t pTexture;
+
+\tif (index >= 0 && index < 200)
+\t{
+\t\tpTexture = TextDrawTexture[index];
+\t\tbTextDrawTextureSlotState[index] = false;
+\t\tif (pTexture)
+\t\t\tRwTextureDestroy(reinterpret_cast<RwTexture *>(pTexture));
+
+\t\tTextDrawTexture[index] = 0;
+\t}
+}"""
+dtt_new = """void DestroyTextDrawTexture(int index)
+{
+\tif (index >= 0 && index < 200)
+\t{
+\t\tbTextDrawTextureSlotState[index] = false;
+\t\tTextDrawTexture[index] = 0;
+\t}
+}"""
+assert dtt_old in u_cpp, "DestroyTextDrawTexture not found in util.cpp"
+u_cpp = u_cpp.replace(dtt_old, dtt_new, 1)
+open(p7b, "w", encoding="utf-8").write(u_cpp)
+
+# Bounds-check CTextDrawPool::New and Delete against wTextDrawID >= MAX_TEXT_DRAWS (e.g. INVALID_TEXT_DRAW 65535)
+p7c = "app/src/main/cpp/samp/net/textdrawpool.cpp"
+tdp_cpp = open(p7c, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+assert "void CTextDrawPool::New(uint16_t wTextDrawID, TEXT_DRAW_TRANSMIT* pTextDrawTransmit, const char* szText)\n{" in tdp_cpp, "CTextDrawPool::New not found"
+tdp_cpp = tdp_cpp.replace(
+    "void CTextDrawPool::New(uint16_t wTextDrawID, TEXT_DRAW_TRANSMIT* pTextDrawTransmit, const char* szText)\n{",
+    "void CTextDrawPool::New(uint16_t wTextDrawID, TEXT_DRAW_TRANSMIT* pTextDrawTransmit, const char* szText)\n{\n    if (wTextDrawID >= MAX_TEXT_DRAWS) return;",
+    1,
+)
+assert "void CTextDrawPool::Delete(uint16_t wTextDrawID)\n{" in tdp_cpp, "CTextDrawPool::Delete not found"
+tdp_cpp = tdp_cpp.replace(
+    "void CTextDrawPool::Delete(uint16_t wTextDrawID)\n{",
+    "void CTextDrawPool::Delete(uint16_t wTextDrawID)\n{\n    if (wTextDrawID >= MAX_TEXT_DRAWS) return;",
+    1,
+)
+open(p7c, "w", encoding="utf-8").write(tdp_cpp)
 
 # Fix wrong CFont::SetWrapX offset in font.cpp (0x6CF0B0 jumped into CPlane::PreRender -> FxSystem_c::AddParticle crash!)
 # Real _ZN5CFont8SetWrapxEf in GTA 2.11 libGame.so is 0x5D8108
@@ -275,9 +374,21 @@ assert "uintptr hnd;" in gm_cpp, "uintptr hnd not found in game.cpp"
 gm_cpp = gm_cpp.replace("uintptr hnd;", "uintptr hnd = 0;", 1)
 open(p13, "w", encoding="utf-8").write(gm_cpp)
 
-# Fix Portuguese accents (Windows-1252 instead of Russian Windows-1251) and translate Russian dialog input strings
+# Fix Portuguese accents (Windows-1252 instead of Russian Windows-1251), fix 1-byte heap overflow in utf2cp, and translate Russian dialog input strings
 p14 = "app/src/main/cpp/samp/vendor/encoding/encoding.cpp"
-enc_cpp = open(p14, encoding="utf-8", errors="ignore").read()
+enc_cpp = open(p14, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+utf2cp_old = """    char* output = new char[len];
+    convert_utf8_to_windows1251(buff, output, len);
+    std::string ns(output);
+    return ns;"""
+utf2cp_new = """    char* output = new char[len + 1];
+    output[0] = 0;
+    convert_utf8_to_windows1251(buff, output, len);
+    std::string ns(output);
+    delete[] output;
+    return ns;"""
+assert utf2cp_old in enc_cpp, "utf2cp block not found in encoding.cpp"
+enc_cpp = enc_cpp.replace(utf2cp_old, utf2cp_new, 1)
 tbl_start = enc_cpp.find("static const int table[128] = {")
 tbl_end = enc_cpp.find("};", tbl_start)
 assert tbl_start != -1 and tbl_end != -1, "table[128] not found in encoding.cpp"
@@ -544,6 +655,20 @@ st_cpp = st_cpp.replace(
     1,
 )
 open(p26, "w", encoding="utf-8").write(st_cpp)
+
+# 10. main.cpp: remove uninitialized buffer passed to fopen(buffer, "w") in LogVoice()
+p27 = "app/src/main/cpp/samp/main.cpp"
+mn_cpp = open(p27, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+lv_old = """\tif (flLog == nullptr && pszStorage != nullptr)
+\t{
+\t\t//sprintf(buffer, "/storage/emulated/0/Android/media/com.gta.game/SAMP/%s", SV::kLogFileName);
+\t\tflLog = fopen(buffer, "w");
+\t}"""
+assert lv_old in mn_cpp, "LogVoice uninit fopen block not found in main.cpp"
+mn_cpp = mn_cpp.replace(lv_old, "\t(void)pszStorage;", 1)
+open(p27, "w", encoding="utf-8").write(mn_cpp)
+
+print("Patched heap-corruption/double-free fixes (CTextDraw, DestroyTextDrawTexture, CObject, _RwTextureDestroy_hook, CTextDrawPool, Encoding::utf2cp, LogVoice)")
 
 print("Patched full SampVoice VoIP client (imguiwrapper, Samp, Network, MicroIcon, SpeakerList, Plugin, voicebutton, settings)")
 
