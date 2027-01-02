@@ -776,6 +776,197 @@ open(p31, "w", encoding="utf-8").write(lp)
 
 print("Patched 64-bit TaskPool (0x90->0xA8), VehiclePool/CHeli (0xC60->0xC68), ProcessSpectating SetPosn throttle, and multi-colon LoadTexture guard")
 
+# 13. Implement RPC_ScrSetShopName (ID 33) + CShopping::LoadShop/RemoveLoadedShop + CShopping::Buy KEY_SPRINT pulse + interior pickup area sync:
+#     - Fixes missing red buying marker & cashier inside Pizzeria ("FDPIZA"), Burger Shot ("FDBURG"), Cluckin' Bell ("FDCHICK"), Ammu-Nation, etc.
+#     - Ensures buying food on Android sends KEY_SPRINT during camera mode 15 so server hunger (FomeChange) updates identically to PC.
+#     - Keeps WIDGET_ENTER_CAR (Cancel/Exit) enabled while a native CMenuSystem shop menu is open inside vehicle-free interiors.
+#     - Syncs pickup CObject::m_nAreaCode with CGame::currArea so AddStaticPickup/CreatePickup arrows are always visible inside interiors.
+p32_h = "app/src/main/cpp/samp/vendor/raknet/SAMP/SAMPRPC.h"
+srpc_h = open(p32_h, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+assert "extern int RPC_ScrSetInterior;" in srpc_h, "RPC_ScrSetInterior decl not found in SAMPRPC.h"
+if "extern int RPC_ScrSetShopName;" not in srpc_h:
+    srpc_h = srpc_h.replace(
+        "extern int RPC_ScrSetInterior;",
+        "extern int RPC_ScrSetInterior;\nextern int RPC_ScrSetShopName;",
+        1,
+    )
+open(p32_h, "w", encoding="utf-8").write(srpc_h)
+
+p32_c = "app/src/main/cpp/samp/vendor/raknet/SAMP/SAMPRPC.cpp"
+srpc_c = open(p32_c, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+assert "int RPC_ScrSetInterior = 156;" in srpc_c, "RPC_ScrSetInterior def not found in SAMPRPC.cpp"
+if "int RPC_ScrSetShopName =" not in srpc_c:
+    srpc_c = srpc_c.replace(
+        "int RPC_ScrSetInterior = 156;",
+        "int RPC_ScrSetInterior = 156;\nint RPC_ScrSetShopName = 33;",
+        1,
+    )
+open(p32_c, "w", encoding="utf-8").write(srpc_c)
+
+p33 = "app/src/main/cpp/samp/net/scriptrpc.cpp"
+sr_shop = open(p33, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+assert '#include "textdrawpool.h"' in sr_shop, "textdrawpool.h include not found in scriptrpc.cpp"
+assert "\tpGame->FindPlayerPed()->m_pPed->SetInterior(byteInteriorId, true);" in sr_shop, "ScrSetPlayerInterior body not found in scriptrpc.cpp"
+assert "\t// RPC_ScrSetShopName" in sr_shop, "// RPC_ScrSetShopName not found in scriptrpc.cpp"
+
+if '../vendor/armhook/patch.h' not in sr_shop:
+    sr_shop = sr_shop.replace(
+        '#include "textdrawpool.h"',
+        '#include "textdrawpool.h"\n#include "../vendor/armhook/patch.h"\n#include <cstddef>',
+        1,
+    )
+
+shop_helpers = """alignas(8) static char s_szShopEnex[0x40] = {};
+
+static void ClearActiveShop()
+{
+\tif (pGame && pGame->FindPlayerPed() && pGame->FindPlayerPed()->m_pPed) {
+\t\tpGame->FindPlayerPed()->m_pPed->m_pLastEntryExit = nullptr;
+\t}
+\tif (s_szShopEnex[0] != '\\0') {
+\t\tmemset(s_szShopEnex, 0, sizeof(s_szShopEnex));
+#if !VER_x32
+\t\tCHook::CallFunction<void>(g_libGTASA + 0x44E148); // CShopping::RemoveLoadedShop()
+#endif
+\t}
+}
+
+void ScrSetShopName(RPCParameters* rpcParams)
+{
+\tstatic_assert(offsetof(CPedGTA, m_pLastEntryExit) == (VER_x32 ? 0x78C : 0x970), "CPedGTA::m_pLastEntryExit offset mismatch");
+\tunsigned char* Data = reinterpret_cast<unsigned char*>(rpcParams->input);
+\tint iBitLength = rpcParams->numberOfBitsOfData;
+\tif (!Data || iBitLength <= 0) return;
+
+\tchar szShopName[33];
+\tmemset(szShopName, 0, sizeof(szShopName));
+\tRakNet::BitStream bsData(Data, (iBitLength / 8) + 1, false);
+\tbsData.Read(szShopName, 32);
+\tszShopName[32] = '\\0';
+
+\tfor (int i = 0; szShopName[i]; i++) {
+\t\tif (szShopName[i] >= 'a' && szShopName[i] <= 'z') {
+\t\t\tszShopName[i] = static_cast<char>(szShopName[i] - 'a' + 'A');
+\t\t}
+\t}
+
+\tCPlayerPed* pPlayerPed = pGame ? pGame->FindPlayerPed() : nullptr;
+\tif (!pPlayerPed || !pPlayerPed->m_pPed) return;
+
+\tif (szShopName[0] == '\\0') {
+\t\tClearActiveShop();
+\t} else {
+\t\tmemset(s_szShopEnex, 0, sizeof(s_szShopEnex));
+\t\t// Opcode 0x094B copies m_pLastEntryExit->m_szName into 8-byte short string global s$BA84 (max 7 chars + NUL)
+\t\tstrncpy(s_szShopEnex, szShopName, 7);
+\t\ts_szShopEnex[7] = '\\0';
+\t\tpPlayerPed->m_pPed->m_pLastEntryExit = reinterpret_cast<uintptr_t*>(s_szShopEnex);
+#if !VER_x32
+\t\tCHook::CallFunction<void>(g_libGTASA + 0x44E994, szShopName); // CShopping::LoadShop(const char*)
+#endif
+\t}
+\tLog("ScrSetShopName: '%s'", szShopName);
+}
+
+void ScrSetPlayerInterior(RPCParameters* rpcParams)"""
+
+sr_shop = sr_shop.replace(
+    "void ScrSetPlayerInterior(RPCParameters* rpcParams)",
+    shop_helpers,
+    1,
+)
+sr_shop = sr_shop.replace(
+    "\tpGame->FindPlayerPed()->m_pPed->SetInterior(byteInteriorId, true);",
+    "\tpGame->FindPlayerPed()->m_pPed->SetInterior(byteInteriorId, true);\n\tif (byteInteriorId == 0) {\n\t\tClearActiveShop();\n\t}",
+    1,
+)
+sr_shop = sr_shop.replace(
+    "\t// RPC_ScrSetShopName",
+    "\tpRakClient->RegisterAsRemoteProcedureCall(&RPC_ScrSetShopName, ScrSetShopName);",
+    1,
+)
+sr_shop = sr_shop.replace(
+    "\tpRakClient->UnregisterAsRemoteProcedureCall(&RPC_ScrInterpolateCamera);",
+    "\tpRakClient->UnregisterAsRemoteProcedureCall(&RPC_ScrInterpolateCamera);\n\tpRakClient->UnregisterAsRemoteProcedureCall(&RPC_ScrSetShopName);",
+    1,
+)
+open(p33, "w", encoding="utf-8").write(sr_shop)
+
+# Hook CShopping::Buy so buying food inside native GTA shops pulses KEY_SPRINT for server-side hunger (FomeChange)
+p34 = "app/src/main/cpp/samp/game/hooks.cpp"
+hk_shop = open(p34, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+assert "void InstallHooks()" in hk_shop, "InstallHooks not found in hooks.cpp"
+assert 'CHook::InlineHook("_Z13Render2dStuffv", &Render2dStuff_hook, &Render2dStuff);' in hk_shop, "Render2dStuff hook not found in hooks.cpp"
+hk_shop = hk_shop.replace(
+    "void InstallHooks()",
+    """int g_iShopBuySprintPulse = 0;
+void (*CShopping__Buy)(uint32_t itemIndex, int32_t unk);
+void CShopping__Buy_hook(uint32_t itemIndex, int32_t unk)
+{
+    if (CShopping__Buy) CShopping__Buy(itemIndex, unk);
+    g_iShopBuySprintPulse = 6;
+}
+
+void InstallHooks()""",
+    1,
+)
+hk_shop = hk_shop.replace(
+    'CHook::InlineHook("_Z13Render2dStuffv", &Render2dStuff_hook, &Render2dStuff);',
+    'CHook::InlineHook("_Z13Render2dStuffv", &Render2dStuff_hook, &Render2dStuff);\n    CHook::InlineHook("_ZN9CShopping3BuyEji", &CShopping__Buy_hook, &CShopping__Buy);',
+    1,
+)
+open(p34, "w", encoding="utf-8").write(hk_shop)
+
+p35 = "app/src/main/cpp/samp/game/playerped.cpp"
+pp_shop = open(p35, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+gk_old = "    // KEY_SPRINT\n    if(LocalPlayerKeys.bKeys[ePadKeys::KEY_SPRINT]) wRet |= 1;"
+gk_new = """    // KEY_SPRINT (+ pulse on native CShopping::Buy so server detects fast-food purchases)
+    extern int g_iShopBuySprintPulse;
+    if (g_iShopBuySprintPulse > 0) {
+        LocalPlayerKeys.bKeys[ePadKeys::KEY_SPRINT] = 1;
+        g_iShopBuySprintPulse--;
+    }
+    if(LocalPlayerKeys.bKeys[ePadKeys::KEY_SPRINT]) wRet |= 1;"""
+assert gk_old in pp_shop, "KEY_SPRINT block not found in playerped.cpp"
+pp_shop = pp_shop.replace(gk_old, gk_new, 1)
+open(p35, "w", encoding="utf-8").write(pp_shop)
+
+# Keep WIDGET_ENTER_CAR enabled when native CMenuSystem shop menu is open (needed to cancel/exit shop menu inside interiors)
+p36 = "app/src/main/cpp/samp/game/Widgets/WidgetGta.cpp"
+wg_shop = open(p36, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+wg_old = "        case WidgetIDs::WIDGET_ENTER_CAR:\n            if (pNetGame) {"
+wg_new = """        case WidgetIDs::WIDGET_ENTER_CAR:
+#if !VER_x32
+            if (*(uint8_t*)(g_libGTASA + 0xA6607B) > 0) { // CMenuSystem::num_menus_in_use
+                return STATE_NONE;
+            }
+#endif
+            if (pNetGame) {"""
+assert wg_old in wg_shop, "WIDGET_ENTER_CAR block not found in WidgetGta.cpp"
+wg_shop = wg_shop.replace(wg_old, wg_new, 1)
+open(p36, "w", encoding="utf-8").write(wg_shop)
+
+# Ensure pickup objects always match CGame::currArea so pickups inside interiors (e.g. Pizzeria/24-7) are never hidden
+p37 = "app/src/main/cpp/samp/game/Pickups.cpp"
+pk_shop = open(p37, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+pk_old = """                if (auto& obj = pickup.m_pObject; obj) {
+                    CWorld::Add(obj);
+                }
+            }"""
+pk_new = """                if (auto& obj = pickup.m_pObject; obj) {
+                    obj->m_nAreaCode = static_cast<eAreaCodes>(CGame::currArea);
+                    CWorld::Add(obj);
+                }
+            }
+            if (pickup.m_pObject && pickup.m_pObject->m_nAreaCode != static_cast<eAreaCodes>(CGame::currArea)) {
+                pickup.m_pObject->m_nAreaCode = static_cast<eAreaCodes>(CGame::currArea);
+            }"""
+assert pk_old in pk_shop, "CWorld::Add(obj) block not found in Pickups.cpp"
+pk_shop = pk_shop.replace(pk_old, pk_new, 1)
+open(p37, "w", encoding="utf-8").write(pk_shop)
+
+print("Patched RPC_ScrSetShopName (ID 33), CShopping::LoadShop/RemoveLoadedShop, CShopping::Buy KEY_SPRINT pulse, WidgetGta shop menu cancel, and interior pickup m_nAreaCode sync")
+
 print("Patched heap-corruption/double-free fixes (CTextDraw, DestroyTextDrawTexture, CObject, _RwTextureDestroy_hook, CTextDrawPool, Encoding::utf2cp, LogVoice)")
 
 print("Patched full SampVoice VoIP client (imguiwrapper, Samp, Network, MicroIcon, SpeakerList, Plugin, voicebutton, settings)")
