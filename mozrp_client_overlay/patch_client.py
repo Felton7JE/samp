@@ -207,6 +207,13 @@ td_cpp = td_cpp.replace(
     "void CTextDraw::DrawTextured()\n{\n    if (m_TextDrawData.iTextureSlot < 0 || m_TextDrawData.iTextureSlot >= 200) return;",
     1,
 )
+# Skip non-sprite strings containing multiple colons (e.g. broken clock "1974919912:14:51" spamming 30 disk flushes/sec!)
+assert "    char* szTexture = strchr(m_szText, ':');\n    if (szTexture == nullptr) return;" in td_cpp, "CTextDraw::LoadTexture strchr not found"
+td_cpp = td_cpp.replace(
+    "    char* szTexture = strchr(m_szText, ':');\n    if (szTexture == nullptr) return;",
+    "    char* szTexture = strchr(m_szText, ':');\n    if (szTexture == nullptr) return;\n    if (strchr(szTexture + 1, ':') != nullptr) return;",
+    1,
+)
 open(p7, "w", encoding="utf-8").write(td_cpp)
 
 # Never call RwTextureDestroy on shared texdb textures in DestroyTextDrawTexture (prevents Scudo heap corruption!)
@@ -714,6 +721,60 @@ lv_old = """\tif (flLog == nullptr && pszStorage != nullptr)
 assert lv_old in mn_cpp, "LogVoice uninit fopen block not found in main.cpp"
 mn_cpp = mn_cpp.replace(lv_old, "\t(void)pszStorage;", 1)
 open(p27, "w", encoding="utf-8").write(mn_cpp)
+
+# 11. Fix CRITICAL 64-bit CPool slot-size mismatches vs libGame.so (caused SIGSEGV SEGV_ACCERR in CTaskComplex at slot 5143!):
+#     - libGame.so _ZN5CTasknwEm uses stride 0xA8 (168B), while upstream CTaskSimpleSlideToCoord was 0x90 (144B) -> 5143*168 > 6000*144!
+#     - libGame.so _ZN8CVehiclenwEm / _ZN6CPools10GetVehicleEi uses stride 0xC68 (3176B), while upstream CHeli was 0xC60 (3168B)!
+p28 = "app/src/main/cpp/samp/game/Pools.h"
+ph = open(p28, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+assert "static inline CPool<CTask, CTaskSimpleSlideToCoord>*ms_pTaskPool;" in ph, "ms_pTaskPool decl not found in Pools.h"
+ph = ph.replace(
+    "class CPools {",
+    "class CTaskPoolSlot : public CTaskSimpleSlideToCoord {\n#if !VER_x32\n    uint8_t pad_taskpool[0x18];\n#endif\n};\nVALIDATE_SIZE(CTaskPoolSlot, (VER_x32 ? 0x80 : 0xA8));\n\nclass CPools {",
+    1,
+)
+ph = ph.replace(
+    "static inline CPool<CTask, CTaskSimpleSlideToCoord>*ms_pTaskPool;",
+    "static inline CPool<CTask, CTaskPoolSlot>*          ms_pTaskPool;",
+    1,
+)
+open(p28, "w", encoding="utf-8").write(ph)
+
+p29 = "app/src/main/cpp/samp/game/Pools.cpp"
+pc = open(p29, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+assert 'CPools::ms_pTaskPool                = new CPool<CTask, CTaskSimpleSlideToCoord>(6000, "Task");' in pc, "ms_pTaskPool init not found in Pools.cpp"
+pc = pc.replace(
+    'CPools::ms_pTaskPool                = new CPool<CTask, CTaskSimpleSlideToCoord>(6000, "Task");',
+    'CPools::ms_pTaskPool                = new CPool<CTask, CTaskPoolSlot>(6000, "Task");',
+    1,
+)
+open(p29, "w", encoding="utf-8").write(pc)
+
+p30 = "app/src/main/cpp/samp/game/Entity/Heli.h"
+hh = open(p30, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+assert "uint8_t pad0[0x98];" in hh and "VALIDATE_SIZE(CHeli, (VER_x32 ? 0xA2C : 0xC60));" in hh, "CHeli size block not found in Heli.h"
+hh = hh.replace("uint8_t pad0[0x98];", "uint8_t pad0[0xA0];", 1)
+hh = hh.replace("VALIDATE_SIZE(CHeli, (VER_x32 ? 0xA2C : 0xC60));", "VALIDATE_SIZE(CHeli, (VER_x32 ? 0xA2C : 0xC68));", 1)
+open(p30, "w", encoding="utf-8").write(hh)
+
+# 12. Stop CLocalPlayer::ProcessSpectating() from calling CPed::Teleport() (CWorld::Remove + FlushImmediately + CWorld::Add) 60 times/sec when stationary
+p31 = "app/src/main/cpp/samp/net/localplayer.cpp"
+lp = open(p31, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+lp_old = "\tGetPlayerPed()->m_pPed->SetPosn(spSync.vecPos.x, spSync.vecPos.y, spSync.vecPos.z + 20.0f);"
+lp_new = """\tif (GetPlayerPed() && GetPlayerPed()->m_pPed) {
+\t\tconst CVector& curPos = GetPlayerPed()->m_pPed->GetPosition();
+\t\tfloat dx = curPos.x - spSync.vecPos.x;
+\t\tfloat dy = curPos.y - spSync.vecPos.y;
+\t\tfloat dz = curPos.z - (spSync.vecPos.z + 20.0f);
+\t\tif (dx * dx + dy * dy + dz * dz > 4.0f) {
+\t\t\tGetPlayerPed()->m_pPed->SetPosn(spSync.vecPos.x, spSync.vecPos.y, spSync.vecPos.z + 20.0f);
+\t\t}
+\t}"""
+assert lp_old in lp, "ProcessSpectating SetPosn not found in localplayer.cpp"
+lp = lp.replace(lp_old, lp_new, 1)
+open(p31, "w", encoding="utf-8").write(lp)
+
+print("Patched 64-bit TaskPool (0x90->0xA8), VehiclePool/CHeli (0xC60->0xC68), ProcessSpectating SetPosn throttle, and multi-colon LoadTexture guard")
 
 print("Patched heap-corruption/double-free fixes (CTextDraw, DestroyTextDrawTexture, CObject, _RwTextureDestroy_hook, CTextDrawPool, Encoding::utf2cp, LogVoice)")
 
