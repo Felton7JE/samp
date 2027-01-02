@@ -967,6 +967,801 @@ open(p37, "w", encoding="utf-8").write(pk_shop)
 
 print("Patched RPC_ScrSetShopName (ID 33), CShopping::LoadShop/RemoveLoadedShop, CShopping::Buy KEY_SPRINT pulse, WidgetGta shop menu cancel, and interior pickup m_nAreaCode sync")
 
+# 14. Implement Priority 1 + Safe Priority 2 Moz RP features:
+#     - Pickups PickedUp(i) trigger (Lixeiro, Camionista, Coveiro, Jornalista, Missoes, Caixinha Surpresa, Hay)
+#     - Moving/Positioned/Attached objects (Portoes, Elevador BOPE, Hay, FallOut, ColorMatch, Neons)
+#     - Object Material textures + ARGB colors (ColorMatch platforms, map textures) + remove duplicate CObject_Render hook
+#     - Weapon Skills (RPC_SetPlayerSkillLevel + WorldPlayerAdd + CPlayerPed::SetSkillLevel)
+#     - Chat Bubbles (RPC_ChatBubble + UI::drawList + Scudo buffer safety + continue fix)
+#     - Attached Objects on Players (ScrSetPlayerAttachedObject + null-safe AttachObject)
+#     - DisableInteriorEnterExits (64-bit CEntryExitManager::mp_poolEntryExits flag clear)
+#     - Actor RPCs (ApplyActorAnimation, ClearActorAnimation, SetActorFacingAngle, SetActorPos, SetActorHealth)
+#     - Drunk Level (RPC_ScrSetPlayerDrunkLevel)
+
+# 14a. game/Pickup.cpp: null-safe CPickup::Update() + support vehicle pickups (type 14/21)
+p38 = "app/src/main/cpp/samp/game/Pickup.cpp"
+pku_cpp = open(p38, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+pku_old = """bool CPickup::Update() {
+    if(!pNetGame || !pNetGame->GetPlayerPool())
+        return false;
+    auto &ped = pNetGame->GetPlayerPool()->GetLocalPlayer()->GetPlayerPed()->m_pPed;
+
+    auto oldState = m_bIsPicked;
+
+    auto checkPickup = [&]() {
+        if (m_nPickupType == PICKUP_2P) {
+            if (!ped->IsInVehicle())
+                return false;
+
+            if (DistanceBetweenPoints(GetPosn(), ped->pVehicle->GetPosition()) < 1.0f) {
+                Remove();
+                return true;
+            }
+            else
+                return false;
+        }
+        else {
+            return DistanceBetweenPoints(GetPosn(), ped->GetPosition()) < 0.9f;
+        }
+    };"""
+pku_new = """bool CPickup::Update() {
+    if (!pNetGame || !pNetGame->GetPlayerPool())
+        return false;
+    auto *localPlayer = pNetGame->GetPlayerPool()->GetLocalPlayer();
+    if (!localPlayer) return false;
+    auto *playerPed = localPlayer->GetPlayerPed();
+    if (!playerPed || !playerPed->m_pPed) return false;
+    auto *ped = playerPed->m_pPed;
+
+    auto oldState = m_bIsPicked;
+
+    auto checkPickup = [&]() {
+        if (m_nPickupType == PICKUP_2P || m_nPickupType == PICKUP_FLOATINGPACKAGE_FLOATING) {
+            if (!ped->IsInVehicle() || !ped->pVehicle)
+                return false;
+            return DistanceBetweenPoints(GetPosn(), ped->pVehicle->GetPosition()) < 2.5f;
+        }
+        else {
+            if (ped->IsInVehicle())
+                return false;
+            return DistanceBetweenPoints(GetPosn(), ped->GetPosition()) < 1.15f;
+        }
+    };"""
+assert pku_old in pku_cpp, "CPickup::Update block not found in Pickup.cpp"
+pku_cpp = pku_cpp.replace(pku_old, pku_new, 1)
+open(p38, "w", encoding="utf-8").write(pku_cpp)
+
+# 14b. game/Pickups.cpp: uncomment pPickups->PickedUp(i) so OnPlayerPickUpDynamicPickup fires
+p39 = "app/src/main/cpp/samp/game/Pickups.cpp"
+pks_cpp = open(p39, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+pks_old = """            if (pickup.Update()) {
+               // CPickupPool *pPickups = pNetGame->GetPickupPool();
+               // pPickups->PickedUp( i );
+            }"""
+pks_new = """            if (pickup.Update()) {
+                if (pNetGame && pNetGame->GetPickupPool()) {
+                    pNetGame->GetPickupPool()->PickedUp(i);
+                }
+            }"""
+assert pks_old in pks_cpp, "PickedUp comment block not found in Pickups.cpp"
+pks_cpp = pks_cpp.replace(pks_old, pks_new, 1)
+open(p39, "w", encoding="utf-8").write(pks_cpp)
+
+# 14c. game/object.cpp: enable CObject::Process (gates/moving/attached objects), harden MoveTo/StopMoving/GetRotation, implement SetAttachedVehicle/AttachToVehicle/SetAttachedObject
+p40 = "app/src/main/cpp/samp/game/object.cpp"
+obj_cpp = open(p40, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+assert "void CObject::Process(float fElapsedTime)\n{/*" in obj_cpp, "CObject::Process comment start not found in object.cpp"
+assert "\t}\n */\n}" in obj_cpp, "CObject::Process comment end not found in object.cpp"
+obj_cpp = obj_cpp.replace(
+    "void CObject::Process(float fElapsedTime)\n{/*",
+    """void CObject::Process(float fElapsedTime)
+{
+\tif (!m_pEntity || !GamePool_Object_GetAt(m_dwGTAId)) return;
+\tif (fElapsedTime < 0.0f) fElapsedTime = 0.0f;
+\tif (fElapsedTime > 0.25f) fElapsedTime = 0.25f;""",
+    1,
+)
+obj_cpp = obj_cpp.replace("\t}\n */\n}", "\t}\n}", 1)
+assert "\t\tdistance = remaining / m_fDistanceToTargetPoint;" in obj_cpp, "m_fDistanceToTargetPoint div not found in object.cpp"
+obj_cpp = obj_cpp.replace(
+    "\t\tdistance = remaining / m_fDistanceToTargetPoint;",
+    "\t\tdistance = (m_fDistanceToTargetPoint > 0.0001f) ? (remaining / m_fDistanceToTargetPoint) : 0.0f;",
+    1,
+)
+assert "    if (!m_pEntity) return;\n\n    m_pEntity->m_matrix->ConvertToEulerAngles(pfX, pfY, pfZ, 21);" in obj_cpp, "GetRotation null check not found in object.cpp"
+obj_cpp = obj_cpp.replace(
+    "    if (!m_pEntity) return;\n\n    m_pEntity->m_matrix->ConvertToEulerAngles(pfX, pfY, pfZ, 21);",
+    "    if (!m_pEntity || !m_pEntity->m_matrix) { *pfX = *pfY = *pfZ = 0.0f; return; }\n\n    m_pEntity->m_matrix->ConvertToEulerAngles(pfX, pfY, pfZ, 21);",
+    1,
+)
+assert "void CObject::MoveTo(float fX, float fY, float fZ, float fSpeed, float fRotX, float fRotY, float fRotZ)\n{\n\tRwMatrix mat;" in obj_cpp, "MoveTo header not found in object.cpp"
+obj_cpp = obj_cpp.replace(
+    "void CObject::MoveTo(float fX, float fY, float fZ, float fSpeed, float fRotX, float fRotY, float fRotZ)\n{\n\tRwMatrix mat;",
+    "void CObject::MoveTo(float fX, float fY, float fZ, float fSpeed, float fRotX, float fRotY, float fRotZ)\n{\n\tif (!m_pEntity || !GamePool_Object_GetAt(m_dwGTAId) || fSpeed <= 0.0f) return;\n\tRwMatrix mat;",
+    1,
+)
+assert "void CObject::StopMoving()\n{\n\tCVector vec = { 0.0f, 0.0f, 0.0f };" in obj_cpp, "StopMoving header not found in object.cpp"
+obj_cpp = obj_cpp.replace(
+    "void CObject::StopMoving()\n{\n\tCVector vec = { 0.0f, 0.0f, 0.0f };",
+    "void CObject::StopMoving()\n{\n\tm_byteMoving &= ~1;\n\tif (!m_pEntity || !GamePool_Object_GetAt(m_dwGTAId)) return;\n\tCVector vec = { 0.0f, 0.0f, 0.0f };",
+    1,
+)
+att_old = """void CObject::SetAttachedObject(uint16_t ObjectID, CVector* vecPos, CVector* vecRot, bool bSyncRotation)
+{
+
+}
+// 0.3.7
+void CObject::SetAttachedVehicle(uint16_t VehicleID, CVector* vecPos, CVector* vecRot)
+{
+
+} 
+// 0.3.7
+void CObject::AttachToVehicle(CVehicle* pVehicle)
+{
+
+}"""
+att_new = """void CObject::SetAttachedObject(uint16_t ObjectID, CVector* vecPos, CVector* vecRot, bool bSyncRotation)
+{
+\tm_AttachedObjectID = ObjectID;
+\tm_AttachedVehicleID = INVALID_VEHICLE_ID;
+\tif (vecPos) m_vecAttachedPos = *vecPos;
+\tif (vecRot) m_vecAttachedRot = *vecRot;
+\tm_bSyncRotation = bSyncRotation;
+}
+// 0.3.7
+void CObject::SetAttachedVehicle(uint16_t VehicleID, CVector* vecPos, CVector* vecRot)
+{
+\tm_AttachedVehicleID = VehicleID;
+\tm_AttachedObjectID = INVALID_OBJECT_ID;
+\tif (vecPos) m_vecAttachedPos = *vecPos;
+\tif (vecRot) m_vecAttachedRot = *vecRot;
+}
+// 0.3.7
+void CObject::AttachToVehicle(CVehicle* pVehicle)
+{
+\tif (!pVehicle || !pVehicle->m_pVehicle || !m_pEntity) return;
+\tif (GamePool_Object_GetAt(m_dwGTAId) && GamePool_Vehicle_GetAt(pVehicle->m_dwGTAId)) {
+\t\tif (!ScriptCommand(&is_object_attached, m_dwGTAId)) {
+\t\t\tScriptCommand(&attach_object_to_car,
+\t\t\t              m_dwGTAId,
+\t\t\t              pVehicle->m_dwGTAId,
+\t\t\t              m_vecAttachedPos.x,
+\t\t\t              m_vecAttachedPos.y,
+\t\t\t              m_vecAttachedPos.z,
+\t\t\t              m_vecAttachedRot.x,
+\t\t\t              m_vecAttachedRot.y,
+\t\t\t              m_vecAttachedRot.z);
+\t\t}
+\t}
+}"""
+assert att_old in obj_cpp, "SetAttachedObject/Vehicle stubs not found in object.cpp"
+obj_cpp = obj_cpp.replace(att_old, att_new, 1)
+open(p40, "w", encoding="utf-8").write(obj_cpp)
+
+# 14d. game/util.cpp: harden ObjectMaterialCallBack and apply ARGB m_dwMaterialColor (needed for ColorMatch and colored objects)
+p41 = "app/src/main/cpp/samp/game/util.cpp"
+ut_cpp = open(p41, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+omc_old = """RpAtomic* ObjectMaterialCallBack(RpAtomic* rpAtomic, CObject* pObject)
+{
+    if(!pObject) return rpAtomic;
+    int iTotalEntries = rpAtomic->geometry->matList.numMaterials;
+    if (iTotalEntries > 16) iTotalEntries = 16; // fix fucking bug :|
+    for (int i = 0; i < iTotalEntries; i++)
+    {
+        if(pObject->m_MaterialTexture[i])
+            rpAtomic->geometry->matList.materials[i]->texture = (RwTexture*)pObject->m_MaterialTexture[i];
+            /*material->color.red = pObject->m_dwMaterialColor[i]->red;
+            material->color.green = pObject->m_dwMaterialColor[i]->green;
+            material->color.blue = pObject->m_dwMaterialColor[i]->blue;
+            material->color.alpha = pObject->m_dwMaterialColor[i]->alpha;*/
+    }
+
+    return rpAtomic;
+}"""
+omc_new = """RpAtomic* ObjectMaterialCallBack(RpAtomic* rpAtomic, CObject* pObject)
+{
+    if (!pObject || !rpAtomic || rpAtomic->object.object.type != 1 || !rpAtomic->geometry || !rpAtomic->geometry->matList.materials)
+        return rpAtomic;
+    int iTotalEntries = rpAtomic->geometry->matList.numMaterials;
+    if (iTotalEntries > 16) iTotalEntries = 16;
+    for (int i = 0; i < iTotalEntries; i++)
+    {
+        RpMaterial* mat = rpAtomic->geometry->matList.materials[i];
+        if (!mat) continue;
+        if (pObject->m_MaterialTexture[i])
+            mat->texture = (RwTexture*)pObject->m_MaterialTexture[i];
+        if (pObject->m_dwMaterialColor[i] != 0)
+        {
+            uint32_t c = pObject->m_dwMaterialColor[i];
+            mat->color.alpha = static_cast<uint8_t>((c >> 24) & 0xFF);
+            mat->color.red   = static_cast<uint8_t>((c >> 16) & 0xFF);
+            mat->color.green = static_cast<uint8_t>((c >> 8) & 0xFF);
+            mat->color.blue  = static_cast<uint8_t>(c & 0xFF);
+        }
+    }
+
+    return rpAtomic;
+}"""
+assert omc_old in ut_cpp, "ObjectMaterialCallBack not found in util.cpp"
+ut_cpp = ut_cpp.replace(omc_old, omc_new, 1)
+open(p41, "w", encoding="utf-8").write(ut_cpp)
+
+# 14e. game/hooks.cpp: remove duplicate CObject::Render hook at end of InstallHooks()
+p42 = "app/src/main/cpp/samp/game/hooks.cpp"
+hk2 = open(p42, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+dup_hook = '    CHook::InlineHook("_ZN7CObject6RenderEv", &CObject_Render_hook, & CObject_Render);\n\n    //CHook::InlineHook("_Z16_rxPacketDestroyP8RxPacket"'
+assert dup_hook in hk2, "Duplicate CObject::Render hook not found in hooks.cpp"
+hk2 = hk2.replace(dup_hook, '    // Duplicate CObject::Render hook removed (already installed above)\n\n    //CHook::InlineHook("_Z16_rxPacketDestroyP8RxPacket"', 1)
+open(p42, "w", encoding="utf-8").write(hk2)
+
+# 14f. game/playerped.cpp: forward SetSkillLevel -> SetWeaponSkill + null-guard AttachObject
+p43 = "app/src/main/cpp/samp/game/playerped.cpp"
+pp2 = open(p43, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+ssl_old = "void CPlayerPed::SetSkillLevel(int iSkillID, int iLevel)\n{\n\n}"
+ssl_new = "void CPlayerPed::SetSkillLevel(int iSkillID, int iLevel)\n{\n    SetWeaponSkill(static_cast<uint32_t>(iSkillID), static_cast<uint16_t>(iLevel));\n}"
+assert ssl_old in pp2, "SetSkillLevel stub not found in playerped.cpp"
+pp2 = pp2.replace(ssl_old, ssl_new, 1)
+
+ao_old = "    attach.pObject = new CObject(pInfo->dwModelId, vecPos, vecRot, 200.0f, 1);\n    attach.pObject->m_pEntity->m_bUsesCollision = false;"
+ao_new = """    attach.pObject = new CObject(pInfo->dwModelId, vecPos, vecRot, 200.0f, 1);
+    if (attach.pObject && attach.pObject->m_pEntity) {
+        attach.pObject->m_pEntity->m_bUsesCollision = false;
+    }"""
+assert ao_old in pp2, "AttachObject pObject deref not found in playerped.cpp"
+pp2 = pp2.replace(ao_old, ao_new, 1)
+open(p43, "w", encoding="utf-8").write(pp2)
+
+# 14g. game/game.cpp: implement 64-bit CGame::DisableEnterExits() (mp_poolEntryExits @ 0x9740B8, stride 0x40, flags @ +0x30)
+p44 = "app/src/main/cpp/samp/game/game.cpp"
+gm2 = open(p44, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+dee_old = """void CGame::DisableEnterExits()
+{
+\t//dangerous 32bit"""
+dee_new = """void CGame::DisableEnterExits()
+{
+#if !VER_x32
+\tuintptr_t pPool = *(uintptr_t*)(g_libGTASA + 0x9740B8); // CEntryExitManager::mp_poolEntryExits
+\tif (pPool) {
+\t\tuintptr_t pObjects = *(uintptr_t*)(pPool + 0x0);
+\t\tuintptr_t pFlags   = *(uintptr_t*)(pPool + 0x8);
+\t\tint32_t   nSize    = *(int32_t*)(pPool + 0x10);
+\t\tif (pObjects && pFlags && nSize > 0 && nSize < 4096) {
+\t\t\tfor (int32_t i = 0; i < nSize; i++) {
+\t\t\t\tif (((int8_t*)pFlags)[i] >= 0) {
+\t\t\t\t\t*(uint16_t*)(pObjects + static_cast<size_t>(i) * 0x40 + 0x30) = 0;
+\t\t\t\t}
+\t\t\t}
+\t\t}
+\t}
+#endif
+\t//dangerous 32bit"""
+assert dee_old in gm2, "DisableEnterExits not found in game.cpp"
+gm2 = gm2.replace(dee_old, dee_new, 1)
+open(p44, "w", encoding="utf-8").write(gm2)
+
+# 14h. net/playerbubblepool.cpp & gui/gui.cpp: fix ChatBubble safety/rendering & draw bubbles in UI::drawList()
+p45 = "app/src/main/cpp/samp/net/playerbubblepool.cpp"
+pb_cpp = open(p45, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+assert "PlayerBubbleStruct *CPlayerBubblePool::New(PLAYERID playerId, const char *text, uint32_t color, float distance, uint32_t time)\n{" in pb_cpp, "New not found in playerbubblepool.cpp"
+pb_cpp = pb_cpp.replace(
+    "PlayerBubbleStruct *CPlayerBubblePool::New(PLAYERID playerId, const char *text, uint32_t color, float distance, uint32_t time)\n{",
+    "PlayerBubbleStruct *CPlayerBubblePool::New(PLAYERID playerId, const char *text, uint32_t color, float distance, uint32_t time)\n{\n    if (playerId >= MAX_PLAYERS || !text) return nullptr;",
+    1,
+)
+assert "    strcpy(playerBubbleStruct->szText, GText.c_str());" in pb_cpp, "strcpy not found in playerbubblepool.cpp"
+pb_cpp = pb_cpp.replace(
+    "    strcpy(playerBubbleStruct->szText, GText.c_str());",
+    "    strncpy(playerBubbleStruct->szText, GText.c_str(), sizeof(playerBubbleStruct->szText) - 1);\n    playerBubbleStruct->szText[sizeof(playerBubbleStruct->szText) - 1] = '\\0';",
+    1,
+)
+assert "        delete m_pPlayerBubble[playerId];\n        m_bSlotState[playerId] = false;" in pb_cpp, "Delete not found in playerbubblepool.cpp"
+pb_cpp = pb_cpp.replace(
+    "        delete m_pPlayerBubble[playerId];\n        m_bSlotState[playerId] = false;",
+    "        delete m_pPlayerBubble[playerId];\n        m_pPlayerBubble[playerId] = nullptr;\n        m_bSlotState[playerId] = false;",
+    1,
+)
+assert "                                if (Out.z < 1.0f) {\n                                    return;\n                                }" in pb_cpp, "Out.z return bug not found in playerbubblepool.cpp"
+pb_cpp = pb_cpp.replace(
+    "                                if (Out.z < 1.0f) {\n                                    return;\n                                }",
+    "                                if (Out.z < 1.0f) {\n                                    continue;\n                                }",
+    1,
+)
+open(p45, "w", encoding="utf-8").write(pb_cpp)
+
+p46 = "app/src/main/cpp/samp/gui/gui.cpp"
+gui_cpp = open(p46, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+assert "    if (pPlayerTags) pPlayerTags->Render(renderer());" in gui_cpp, "pPlayerTags->Render not found in gui.cpp"
+gui_cpp = gui_cpp.replace(
+    "    if (pPlayerTags) pPlayerTags->Render(renderer());",
+    "    if (pPlayerTags) pPlayerTags->Render(renderer());\n    if (pNetGame && pNetGame->GetPlayerBubblePool()) pNetGame->GetPlayerBubblePool()->Render(renderer());",
+    1,
+)
+open(p46, "w", encoding="utf-8").write(gui_cpp)
+
+# 14i. net/netrpc.cpp: enable RPC_SetPlayerSkillLevel, WorldPlayerAdd SetSkillLevel, and RPC_ChatBubble
+p47 = "app/src/main/cpp/samp/net/netrpc.cpp"
+nr_cpp = open(p47, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+assert "\t\t\t\t\t\t//pPlayerPed->SetSkillLevel(i, wUnkData[i]);" in nr_cpp, "WorldPlayerAdd SetSkillLevel not found in netrpc.cpp"
+nr_cpp = nr_cpp.replace(
+    "\t\t\t\t\t\t//pPlayerPed->SetSkillLevel(i, wUnkData[i]);",
+    "\t\t\t\t\t\tpPlayerPed->SetSkillLevel(i, wUnkData[i]);",
+    1,
+)
+sk_old = """\t\tif(playerId == pPlayerPool->GetLocalPlayerID())
+\t\t\tpPlayerPool->GetLocalPlayer()->GetPlayerPed()->SetWeaponSkill(ucSkillType, uiSkillLevel);
+\t\telse if(pPlayerPool->GetSlotState(playerId))
+\t\t\tpPlayerPool->GetAt(playerId)->GetPlayerPed()->SetWeaponSkill(ucSkillType, uiSkillLevel);;"""
+sk_new = """\t\tif(playerId == pPlayerPool->GetLocalPlayerID()) {
+\t\t\tif (pPlayerPool->GetLocalPlayer() && pPlayerPool->GetLocalPlayer()->GetPlayerPed())
+\t\t\t\tpPlayerPool->GetLocalPlayer()->GetPlayerPed()->SetWeaponSkill(ucSkillType, uiSkillLevel);
+\t\t}
+\t\telse if(pPlayerPool->GetSlotState(playerId)) {
+\t\t\tif (pPlayerPool->GetAt(playerId) && pPlayerPool->GetAt(playerId)->GetPlayerPed())
+\t\t\t\tpPlayerPool->GetAt(playerId)->GetPlayerPed()->SetWeaponSkill(ucSkillType, uiSkillLevel);
+\t\t}"""
+assert sk_old in nr_cpp, "SetPlayerSkillLevel body not found in netrpc.cpp"
+nr_cpp = nr_cpp.replace(sk_old, sk_new, 1)
+assert "\t// RPC_SetPlayerSkillLevel" in nr_cpp, "// RPC_SetPlayerSkillLevel not found in netrpc.cpp"
+nr_cpp = nr_cpp.replace(
+    "\t// RPC_SetPlayerSkillLevel",
+    "\tpRakClient->RegisterAsRemoteProcedureCall(&RPC_SetPlayerSkillLevel, SetPlayerSkillLevel);",
+    1,
+)
+assert "\t//pRakClient->RegisterAsRemoteProcedureCall(&RPC_ChatBubble, ChatBubble);" in nr_cpp, "// ChatBubble register not found in netrpc.cpp"
+nr_cpp = nr_cpp.replace(
+    "\t//pRakClient->RegisterAsRemoteProcedureCall(&RPC_ChatBubble, ChatBubble);",
+    "\tpRakClient->RegisterAsRemoteProcedureCall(&RPC_ChatBubble, ChatBubble);",
+    1,
+)
+assert "\t//pRakClient->UnregisterAsRemoteProcedureCall(&RPC_ChatBubble);" in nr_cpp, "// ChatBubble unregister not found in netrpc.cpp"
+nr_cpp = nr_cpp.replace(
+    "\t//pRakClient->UnregisterAsRemoteProcedureCall(&RPC_ChatBubble);",
+    "\tpRakClient->UnregisterAsRemoteProcedureCall(&RPC_ChatBubble);\n\tpRakClient->UnregisterAsRemoteProcedureCall(&RPC_SetPlayerSkillLevel);",
+    1,
+)
+open(p47, "w", encoding="utf-8").write(nr_cpp)
+
+# 14j. game/actor.cpp: implement CActor::ClearAnimation() safely
+p48 = "app/src/main/cpp/samp/game/actor.cpp"
+ac_cpp = open(p48, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+ca_old = """void CActor::ClearAnimation()
+{
+\tif (m_pPed) {
+\t\t// CPedIntelligence::FlushImmediately
+\t\t//((void (*)(PED_TASKS_TYPE*, bool))(g_libGTASA + 0x4C0A44 + 1))(m_pPed->Tasks, true);
+\t}
+}"""
+ca_new = """void CActor::ClearAnimation()
+{
+\tif (m_pPed && GamePool_Ped_GetAt(m_dwGTAId)) {
+\t\tScriptCommand(&clear_char_tasks_immediately, m_dwGTAId);
+\t}
+}"""
+assert ca_old in ac_cpp, "CActor::ClearAnimation not found in actor.cpp"
+ac_cpp = ac_cpp.replace(ca_old, ca_new, 1)
+open(p48, "w", encoding="utf-8").write(ac_cpp)
+
+# 14k. net/scriptrpc.cpp: ScrCreateObject multi-material loop, ScrSetObjectMaterial, ScrSetObjectPos, ScrSetObjectRotation,
+#      ScrMoveObject, ScrStopObject, ScrAttachObjectToPlayer, ScrSetPlayerAttachedObject,
+#      ScrApplyActorAnimation..Health, ScrSetPlayerDrunkLevel
+p49 = "app/src/main/cpp/samp/net/scriptrpc.cpp"
+sr2 = open(p49, encoding="utf-8", errors="ignore").read().replace("\r\n", "\n")
+
+# Multi-material loop in ScrCreateObject
+sco_mat_old = """\tuint8_t byteMaterialsCount;
+\tbsData.Read(byteMaterialsCount);
+\tif (byteMaterialsCount > 0)
+\t{"""
+sco_mat_new = """\tuint8_t byteMaterialsCount = 0;
+\tbsData.Read(byteMaterialsCount);
+\tfor (uint8_t byteMatIdx = 0; byteMatIdx < byteMaterialsCount && byteMatIdx < 16 && bsData.GetNumberOfUnreadBits() >= 8; byteMatIdx++)
+\t{"""
+assert sco_mat_old in sr2, "ScrCreateObject byteMaterialsCount block not found in scriptrpc.cpp"
+sr2 = sr2.replace(sco_mat_old, sco_mat_new, 1)
+
+# Uncomment & harden ScrSetObjectMaterial
+som_old = """void ScrSetObjectMaterial(RPCParameters* rpcParams)
+{
+\t/*"""
+som_end_old = """\t\t\t}
+\t\t}
+\t}
+\t*/
+}"""
+assert som_old in sr2 and som_end_old in sr2, "ScrSetObjectMaterial comment block not found in scriptrpc.cpp"
+sr2 = sr2.replace(som_old, "void ScrSetObjectMaterial(RPCParameters* rpcParams)\n{", 1)
+sr2 = sr2.replace(som_end_old, "\t\t\t}\n\t\t}\n\t}\n}", 1)
+assert "\tCObject* pObject = pObjectPool->GetAt(ObjectID);" in sr2, "pObjectPool->GetAt not found in ScrSetObjectMaterial"
+sr2 = sr2.replace(
+    "\tCObject* pObject = pObjectPool->GetAt(ObjectID);",
+    "\tif (!pObjectPool) return;\n\tCObject* pObject = pObjectPool->GetAt(ObjectID);\n\tif (!pObject) return;",
+    1,
+)
+assert "\t\tbsData.Read(fontname, byteLength);\n\t\tbsData.Read(byteFontSize);" in sr2, "fontname read not found in ScrSetObjectMaterial"
+sr2 = sr2.replace(
+    "\t\tbsData.Read(fontname, byteLength);\n\t\tbsData.Read(byteFontSize);",
+    "\t\tbsData.Read(fontname, byteLength);\n\t\tfontname[byteLength] = '\\0';\n\t\tbsData.Read(byteFontSize);",
+    1,
+)
+
+# ScrSetObjectPos & ScrSetObjectRotation
+sop_old = """void ScrSetObjectPos(RPCParameters* rpcParams)
+{
+
+}
+// 0.3.7
+void ScrSetObjectRotation(RPCParameters* rpcParams)
+{
+
+}"""
+sop_new = """void ScrSetObjectPos(RPCParameters* rpcParams)
+{
+\tunsigned char* Data = reinterpret_cast<unsigned char*>(rpcParams->input);
+\tint iBitLength = rpcParams->numberOfBitsOfData;
+\tif (!Data || iBitLength <= 0 || !pNetGame) return;
+
+\tOBJECTID ObjectID;
+\tfloat fX, fY, fZ;
+\tRakNet::BitStream bsData(Data, (iBitLength / 8) + 1, false);
+\tbsData.Read(ObjectID);
+\tbsData.Read(fX);
+\tbsData.Read(fY);
+\tbsData.Read(fZ);
+
+\tCObjectPool* pObjectPool = pNetGame->GetObjectPool();
+\tif (pObjectPool) {
+\t\tCObject* pObject = pObjectPool->GetAt(ObjectID);
+\t\tif (pObject) pObject->SetPos(fX, fY, fZ);
+\t}
+}
+// 0.3.7
+void ScrSetObjectRotation(RPCParameters* rpcParams)
+{
+\tunsigned char* Data = reinterpret_cast<unsigned char*>(rpcParams->input);
+\tint iBitLength = rpcParams->numberOfBitsOfData;
+\tif (!Data || iBitLength <= 0 || !pNetGame) return;
+
+\tOBJECTID ObjectID;
+\tCVector vecRot;
+\tRakNet::BitStream bsData(Data, (iBitLength / 8) + 1, false);
+\tbsData.Read(ObjectID);
+\tbsData.Read(vecRot.x);
+\tbsData.Read(vecRot.y);
+\tbsData.Read(vecRot.z);
+
+\tCObjectPool* pObjectPool = pNetGame->GetObjectPool();
+\tif (pObjectPool) {
+\t\tCObject* pObject = pObjectPool->GetAt(ObjectID);
+\t\tif (pObject) pObject->InstantRotate(vecRot.x, vecRot.y, vecRot.z);
+\t}
+}"""
+assert sop_old in sr2, "ScrSetObjectPos/Rotation stubs not found in scriptrpc.cpp"
+sr2 = sr2.replace(sop_old, sop_new, 1)
+
+# ScrAttachObjectToPlayer
+saop_old = """void ScrAttachObjectToPlayer(RPCParameters* rpcParams)
+{
+
+}"""
+saop_new = """void ScrAttachObjectToPlayer(RPCParameters* rpcParams)
+{
+\tunsigned char* Data = reinterpret_cast<unsigned char*>(rpcParams->input);
+\tint iBitLength = rpcParams->numberOfBitsOfData;
+\tif (!Data || iBitLength <= 0 || !pNetGame) return;
+
+\tOBJECTID ObjectID;
+\tPLAYERID PlayerID;
+\tfloat fOffsetX, fOffsetY, fOffsetZ, fRotX, fRotY, fRotZ;
+\tRakNet::BitStream bsData(Data, (iBitLength / 8) + 1, false);
+\tbsData.Read(ObjectID);
+\tbsData.Read(PlayerID);
+\tbsData.Read(fOffsetX);
+\tbsData.Read(fOffsetY);
+\tbsData.Read(fOffsetZ);
+\tbsData.Read(fRotX);
+\tbsData.Read(fRotY);
+\tbsData.Read(fRotZ);
+
+\tCObjectPool* pObjectPool = pNetGame->GetObjectPool();
+\tCPlayerPool* pPlayerPool = pNetGame->GetPlayerPool();
+\tif (!pObjectPool || !pPlayerPool) return;
+\tCObject* pObject = pObjectPool->GetAt(ObjectID);
+\tif (!pObject || !pObject->m_pEntity) return;
+
+\tCPlayerPed* pPlayerPed = nullptr;
+\tif (PlayerID == pPlayerPool->GetLocalPlayerID()) {
+\t\tif (pPlayerPool->GetLocalPlayer()) pPlayerPed = pPlayerPool->GetLocalPlayer()->GetPlayerPed();
+\t} else if (pPlayerPool->GetSlotState(PlayerID)) {
+\t\tif (pPlayerPool->GetAt(PlayerID)) pPlayerPed = pPlayerPool->GetAt(PlayerID)->GetPlayerPed();
+\t}
+\tif (pPlayerPed && pPlayerPed->m_pPed && GamePool_Object_GetAt(pObject->m_dwGTAId) && GamePool_Ped_GetAt(pPlayerPed->m_dwGTAId)) {
+\t\tScriptCommand(&attach_object_to_actor, pObject->m_dwGTAId, pPlayerPed->m_dwGTAId, fOffsetX, fOffsetY, fOffsetZ, fRotX, fRotY, fRotZ);
+\t}
+}"""
+assert saop_old in sr2, "ScrAttachObjectToPlayer stub not found in scriptrpc.cpp"
+sr2 = sr2.replace(saop_old, saop_new, 1)
+
+# ScrSetPlayerAttachedObject + all 5 Actor RPCs
+sao_act_old = """void ScrSetPlayerAttachedObject(RPCParameters* rpcParams)
+{
+
+}
+// 0.3.7
+void ScrApplyActorAnimation(RPCParameters* rpcParams)
+{
+
+}
+// 0.3.7
+void ScrClearActorAnimation(RPCParameters* rpcParams)
+{
+
+}
+// 0.3.7
+void ScrSetActorFacingAngle(RPCParameters* rpcParams)
+{
+
+}
+// 0.3.7
+void ScrSetActorPos(RPCParameters* rpcParams)
+{
+
+}
+// 0.3.7
+void ScrSetActorHealth(RPCParameters* rpcParams)
+{
+
+}"""
+sao_act_new = """void ScrSetPlayerAttachedObject(RPCParameters* rpcParams)
+{
+\tunsigned char* Data = reinterpret_cast<unsigned char*>(rpcParams->input);
+\tint iBitLength = rpcParams->numberOfBitsOfData;
+\tif (!Data || iBitLength <= 0 || !pNetGame) return;
+
+\tPLAYERID PlayerID;
+\tuint32_t dwIndex;
+\tbool bCreate = false;
+\tRakNet::BitStream bsData(Data, (iBitLength / 8) + 1, false);
+\tbsData.Read(PlayerID);
+\tbsData.Read(dwIndex);
+\tbsData.Read(bCreate);
+
+\tif (dwIndex >= 10) return;
+
+\tCPlayerPool* pPlayerPool = pNetGame->GetPlayerPool();
+\tif (!pPlayerPool) return;
+
+\tCPlayerPed* pPlayerPed = nullptr;
+\tif (PlayerID == pPlayerPool->GetLocalPlayerID()) {
+\t\tif (pPlayerPool->GetLocalPlayer()) pPlayerPed = pPlayerPool->GetLocalPlayer()->GetPlayerPed();
+\t} else if (pPlayerPool->GetSlotState(PlayerID)) {
+\t\tif (pPlayerPool->GetAt(PlayerID)) pPlayerPed = pPlayerPool->GetAt(PlayerID)->GetPlayerPed();
+\t}
+\tif (!pPlayerPed || !pPlayerPed->m_pPed) return;
+
+\tif (!bCreate) {
+\t\tpPlayerPed->DeattachObject(static_cast<int>(dwIndex));
+\t\treturn;
+\t}
+
+\tATTACHED_OBJECT_INFO info;
+\tmemset(&info, 0, sizeof(info));
+\tbsData.Read(reinterpret_cast<char*>(&info), sizeof(ATTACHED_OBJECT_INFO));
+\tpPlayerPed->AttachObject(&info, static_cast<int>(dwIndex));
+}
+// 0.3.7
+void ScrApplyActorAnimation(RPCParameters* rpcParams)
+{
+\tunsigned char* Data = reinterpret_cast<unsigned char*>(rpcParams->input);
+\tint iBitLength = rpcParams->numberOfBitsOfData;
+\tif (!Data || iBitLength <= 0 || !pNetGame) return;
+
+\tPLAYERID ActorID;
+\tuint8_t byteLibLen = 0, byteNameLen = 0;
+\tchar szAnimLib[256] = {};
+\tchar szAnimName[256] = {};
+\tfloat fDelta = 4.1f;
+\tbool bLoop = false, bLockX = false, bLockY = false, bFreeze = false;
+\tuint32_t dwTime = 0;
+
+\tRakNet::BitStream bsData(Data, (iBitLength / 8) + 1, false);
+\tbsData.Read(ActorID);
+\tbsData.Read(byteLibLen);
+\tbsData.Read(szAnimLib, byteLibLen);
+\tszAnimLib[byteLibLen] = '\\0';
+\tbsData.Read(byteNameLen);
+\tbsData.Read(szAnimName, byteNameLen);
+\tszAnimName[byteNameLen] = '\\0';
+\tbsData.Read(fDelta);
+\tbsData.Read(bLoop);
+\tbsData.Read(bLockX);
+\tbsData.Read(bLockY);
+\tbsData.Read(bFreeze);
+\tbsData.Read(dwTime);
+
+\tCActorPool* pActorPool = pNetGame->GetActorPool();
+\tif (pActorPool) {
+\t\tCActor* pActor = pActorPool->GetAt(ActorID);
+\t\tif (pActor) {
+\t\t\tpActor->ApplyAnimation(szAnimName, szAnimLib, fDelta, bLoop, bLockX, bLockY, bFreeze, static_cast<int>(dwTime));
+\t\t}
+\t}
+}
+// 0.3.7
+void ScrClearActorAnimation(RPCParameters* rpcParams)
+{
+\tunsigned char* Data = reinterpret_cast<unsigned char*>(rpcParams->input);
+\tint iBitLength = rpcParams->numberOfBitsOfData;
+\tif (!Data || iBitLength <= 0 || !pNetGame) return;
+
+\tPLAYERID ActorID;
+\tRakNet::BitStream bsData(Data, (iBitLength / 8) + 1, false);
+\tbsData.Read(ActorID);
+
+\tCActorPool* pActorPool = pNetGame->GetActorPool();
+\tif (pActorPool) {
+\t\tCActor* pActor = pActorPool->GetAt(ActorID);
+\t\tif (pActor) pActor->ClearAnimation();
+\t}
+}
+// 0.3.7
+void ScrSetActorFacingAngle(RPCParameters* rpcParams)
+{
+\tunsigned char* Data = reinterpret_cast<unsigned char*>(rpcParams->input);
+\tint iBitLength = rpcParams->numberOfBitsOfData;
+\tif (!Data || iBitLength <= 0 || !pNetGame) return;
+
+\tPLAYERID ActorID;
+\tfloat fAngle = 0.0f;
+\tRakNet::BitStream bsData(Data, (iBitLength / 8) + 1, false);
+\tbsData.Read(ActorID);
+\tbsData.Read(fAngle);
+
+\tCActorPool* pActorPool = pNetGame->GetActorPool();
+\tif (pActorPool) {
+\t\tCActor* pActor = pActorPool->GetAt(ActorID);
+\t\tif (pActor) pActor->ForceTargetRotation(fAngle);
+\t}
+}
+// 0.3.7
+void ScrSetActorPos(RPCParameters* rpcParams)
+{
+\tunsigned char* Data = reinterpret_cast<unsigned char*>(rpcParams->input);
+\tint iBitLength = rpcParams->numberOfBitsOfData;
+\tif (!Data || iBitLength <= 0 || !pNetGame) return;
+
+\tPLAYERID ActorID;
+\tfloat fX = 0.0f, fY = 0.0f, fZ = 0.0f;
+\tRakNet::BitStream bsData(Data, (iBitLength / 8) + 1, false);
+\tbsData.Read(ActorID);
+\tbsData.Read(fX);
+\tbsData.Read(fY);
+\tbsData.Read(fZ);
+
+\tCActorPool* pActorPool = pNetGame->GetActorPool();
+\tif (pActorPool) {
+\t\tCActor* pActor = pActorPool->GetAt(ActorID);
+\t\tif (pActor && pActor->m_pPed) pActor->m_pPed->SetPosn(fX, fY, fZ);
+\t}
+}
+// 0.3.7
+void ScrSetActorHealth(RPCParameters* rpcParams)
+{
+\tunsigned char* Data = reinterpret_cast<unsigned char*>(rpcParams->input);
+\tint iBitLength = rpcParams->numberOfBitsOfData;
+\tif (!Data || iBitLength <= 0 || !pNetGame) return;
+
+\tPLAYERID ActorID;
+\tfloat fHealth = 100.0f;
+\tRakNet::BitStream bsData(Data, (iBitLength / 8) + 1, false);
+\tbsData.Read(ActorID);
+\tbsData.Read(fHealth);
+
+\tCActorPool* pActorPool = pNetGame->GetActorPool();
+\tif (pActorPool) {
+\t\tCActor* pActor = pActorPool->GetAt(ActorID);
+\t\tif (pActor) pActor->SetHealth(fHealth);
+\t}
+}"""
+assert sao_act_old in sr2, "AttachedObject/Actor stubs not found in scriptrpc.cpp"
+sr2 = sr2.replace(sao_act_old, sao_act_new, 1)
+
+# ScrMoveObject, ScrStopObject, and ScrSetPlayerDrunkLevel
+mv_old = """void ScrMoveObject(RPCParameters* rpcParams)
+{
+
+}
+// 0.3.7
+void ScrStopObject(RPCParameters* rpcParams)
+{
+
+}"""
+mv_new = """void ScrMoveObject(RPCParameters* rpcParams)
+{
+\tunsigned char* Data = reinterpret_cast<unsigned char*>(rpcParams->input);
+\tint iBitLength = rpcParams->numberOfBitsOfData;
+\tif (!Data || iBitLength <= 0 || !pNetGame) return;
+
+\tOBJECTID ObjectID;
+\tfloat fFromX, fFromY, fFromZ;
+\tfloat fToX, fToY, fToZ;
+\tfloat fSpeed = 0.0f;
+\tfloat fRotX = -1000.0f, fRotY = -1000.0f, fRotZ = -1000.0f;
+
+\tRakNet::BitStream bsData(Data, (iBitLength / 8) + 1, false);
+\tbsData.Read(ObjectID);
+\tbsData.Read(fFromX);
+\tbsData.Read(fFromY);
+\tbsData.Read(fFromZ);
+\tbsData.Read(fToX);
+\tbsData.Read(fToY);
+\tbsData.Read(fToZ);
+\tbsData.Read(fSpeed);
+\tif (bsData.GetNumberOfUnreadBits() >= 96) {
+\t\tbsData.Read(fRotX);
+\t\tbsData.Read(fRotY);
+\t\tbsData.Read(fRotZ);
+\t}
+
+\tCObjectPool* pObjectPool = pNetGame->GetObjectPool();
+\tif (pObjectPool) {
+\t\tCObject* pObject = pObjectPool->GetAt(ObjectID);
+\t\tif (pObject) {
+\t\t\tpObject->MoveTo(fToX, fToY, fToZ, fSpeed, fRotX, fRotY, fRotZ);
+\t\t}
+\t}
+}
+// 0.3.7
+void ScrStopObject(RPCParameters* rpcParams)
+{
+\tunsigned char* Data = reinterpret_cast<unsigned char*>(rpcParams->input);
+\tint iBitLength = rpcParams->numberOfBitsOfData;
+\tif (!Data || iBitLength <= 0 || !pNetGame) return;
+
+\tOBJECTID ObjectID;
+\tRakNet::BitStream bsData(Data, (iBitLength / 8) + 1, false);
+\tbsData.Read(ObjectID);
+
+\tCObjectPool* pObjectPool = pNetGame->GetObjectPool();
+\tif (pObjectPool) {
+\t\tCObject* pObject = pObjectPool->GetAt(ObjectID);
+\t\tif (pObject) pObject->StopMoving();
+\t}
+}
+// 0.3.7
+void ScrSetPlayerDrunkLevel(RPCParameters* rpcParams)
+{
+\tunsigned char* Data = reinterpret_cast<unsigned char*>(rpcParams->input);
+\tint iBitLength = rpcParams->numberOfBitsOfData;
+\tif (!Data || iBitLength <= 0 || !pNetGame) return;
+
+\tint32_t iDrunkLevel = 0;
+\tRakNet::BitStream bsData(Data, (iBitLength / 8) + 1, false);
+\tbsData.Read(iDrunkLevel);
+\tif (iDrunkLevel < 0) iDrunkLevel = 0;
+
+\tCPlayerPool* pPlayerPool = pNetGame->GetPlayerPool();
+\tif (pPlayerPool && pPlayerPool->GetLocalPlayer() && pPlayerPool->GetLocalPlayer()->GetPlayerPed()) {
+\t\tpPlayerPool->GetLocalPlayer()->GetPlayerPed()->SetDrunkLevel(static_cast<uint32_t>(iDrunkLevel));
+\t}
+}"""
+assert mv_old in sr2, "ScrMoveObject/StopObject stubs not found in scriptrpc.cpp"
+sr2 = sr2.replace(mv_old, mv_new, 1)
+
+assert "\t// RPC_ScrSetPlayerDrunkLevel" in sr2, "// RPC_ScrSetPlayerDrunkLevel not found in scriptrpc.cpp"
+sr2 = sr2.replace(
+    "\t// RPC_ScrSetPlayerDrunkLevel",
+    "\tpRakClient->RegisterAsRemoteProcedureCall(&RPC_ScrSetPlayerDrunkLevel, ScrSetPlayerDrunkLevel);",
+    1,
+)
+sr2 = sr2.replace(
+    "\tpRakClient->UnregisterAsRemoteProcedureCall(&RPC_ScrSetShopName);",
+    "\tpRakClient->UnregisterAsRemoteProcedureCall(&RPC_ScrSetShopName);\n\tpRakClient->UnregisterAsRemoteProcedureCall(&RPC_ScrSetPlayerDrunkLevel);",
+    1,
+)
+open(p49, "w", encoding="utf-8").write(sr2)
+
+print("Patched Priority 1+2 Moz RP features: Pickups PickedUp, MoveObject/SetObjectPos/Rot/AttachToVehicle/Player, SetObjectMaterial+Color, WeaponSkills, ChatBubble, AttachedObjects, DisableEnterExits64, Actors, DrunkLevel")
+
 print("Patched heap-corruption/double-free fixes (CTextDraw, DestroyTextDrawTexture, CObject, _RwTextureDestroy_hook, CTextDrawPool, Encoding::utf2cp, LogVoice)")
 
 print("Patched full SampVoice VoIP client (imguiwrapper, Samp, Network, MicroIcon, SpeakerList, Plugin, voicebutton, settings)")
